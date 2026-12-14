@@ -125,6 +125,12 @@ ONNX 文件只包含网络，输入为固定大小的 `NCHW float32` 六通道�
 
 原始素材：[Moana Project — Lagoon Nebula](https://erellaz.com/moana/open-datasets/lagoon-nebula/)，署名 **Moana Project**，原数据许可 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)。这里发布的是重新配准、叠加的单视场结果，不是作者的拼接成片，也不含原始素材。
 
+## 玫瑰星云叠加对照
+
+[`res/rosette_p1/`](res/rosette_p1/) 的 `light.fits` 和 `truth.fits` 来自 P1 的 61 张 RGB 亮场（每张 300 秒），不混入窄带数据。两套结果使用相同配准；`truth` 额外使用 300 秒主暗场和 RGB 主平场校准。FITS 保留 4656×3520 的线性数据，PNG 仅供预览。用 `git lfs pull --include="res/rosette_p1/*"` 下载四个文件。
+
+原始素材：[Moana Project — Rosette nebula](https://erellaz.com/moana/open-datasets/rosette-nebula/)，署名 **Moana Project**，原数据许可 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)。本仓库只发布重新配准、叠加的结果，不含原始素材。
+
 ## 数据与许可
 
 [下载清单](deep_sky_downloads.md)和 [CSV 索引](deep_sky_pairs.csv)记录了亮场包、同源成片与来源。代码使用 [MIT](LICENSE) 许可；第三方照片、亮场和校准数据不受本项目许可证授权，按各来源条款核对训练与发布权限。除上文点名的模型外，不提交原始数据、权重或 `output/`、`runs/` 下的试验产物。
