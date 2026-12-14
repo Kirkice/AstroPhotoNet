@@ -113,6 +113,12 @@ ONNX 文件只包含网络，输入为固定大小的 `NCHW float32` 六通道�
   --checkpoint models/m15-soft-tone-v2.pt --output output/m15-published.png
 ```
 
+## LBN 777 小鹰星云叠加对照
+
+[`res/lbn777/`](res/lbn777/) 的 `light.fits` 与 `truth.fits` 使用同一批 131 张 RGB 亮场和相同配准。`light` 只叠加亮场，`truth` 先用 120 秒主暗场和 RGB 主平场校准。FITS 是原尺寸线性结果，PNG 仅供预览。四个文件由 Git LFS 管理，可用 `git lfs pull --include="res/lbn777/*"` 下载。
+
+原始素材：[Moana Project — Baby Eagle](https://erellaz.com/moana/open-datasets/baby-eagle/)，署名 **Moana Project**，原数据许可 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)。本仓库发布的是重新配准、叠加的结果，不含原始素材。
+
 ## 数据与许可
 
 [下载清单](deep_sky_downloads.md)和 [CSV 索引](deep_sky_pairs.csv)记录了亮场包、同源成片与来源。代码使用 [MIT](LICENSE) 许可；第三方照片、亮场和校准数据不受本项目许可证授权，按各来源条款核对训练与发布权限。除上文点名的模型外，不提交原始数据、权重或 `output/`、`runs/` 下的试验产物。
