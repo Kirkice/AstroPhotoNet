@@ -6,7 +6,7 @@
 
 ## 本机训练工作台
 
-在仓库根目录激活 `.venv`，运行 `python -m sirlimax web`，打开 <http://127.0.0.1:8765/>。无需安装 Node.js。默认扫描 `../../GitProject` 中的 `light.png` / `truth.png`，从 `configs/denoise.toml` 读取初始分组和参数。可用 `--data-root`、`--config`、`--runs`、`--port` 更换目录、配置或端口。添加数据后重启服务即可重新扫描。
+先安装 Git LFS，在仓库根目录运行 `git lfs install` 和 `git lfs pull --include="res/denoise/**"`，获取 12 组配对 PNG。激活 `.venv`，运行 `python -m sirlimax web`，打开 <http://127.0.0.1:8765/>。无需安装 Node.js。默认扫描 `res/denoise` 中的 `light.png` / `truth.png`，从 `configs/denoise.toml` 读取初始分组和参数。可用 `--data-root`、`--config`、`--runs`、`--port` 更换目录、配置或端口。添加数据后重启服务即可重新扫描。
 
 在「工作流」中，点「配置数据集」选择训练与验证天体，点缩略图查看配对。筛选器只改变显示，不改变分组。在裁块、模型和训练节点直接编辑下一次实验的参数。连线表示固定训练流程，拖动节点标题可调整布局，拖动空白平移，滚轮缩放，按 F 适应画布。手机上按节点顺序显示。
 
@@ -22,10 +22,12 @@ python -m sirlimax train-png --config configs/denoise.toml
 python -m sirlimax train-png --config configs/denoise.toml --resume runs/denoise-rgb/last.pt --epochs 10
 # 使用验证损失最低的权重处理独立测试图
 python -m sirlimax denoise --checkpoint runs/denoise-rgb/best.pt \
-  --source ../../GitProject/M45/RGB/light.png --output output/M45.png
+  --source res/denoise/M45/RGB/light.png --output output/M45.png
 ```
 
-`configs/denoise.toml` 的路径相对于配置文件，命令行路径相对于当前目录。示例使用 `Develop/AIProject/SirilMax-ResNet` 和 `Develop/GitProject` 目录布局。WizardNebula、TheWing、M27、M16、M20 用于训练，M78 验证，M45 不参与选模。`目标/RGB`、`目标/SHO`、`目标/L` 以父目录名作为天体 ID，其余用配对目录名；同一天体不得跨训练与验证集。不要混入窄带、灰度或未对齐的图像。大图裁块避开四边各 10%，以减轻配准黑边影响。
+`configs/denoise.toml` 的路径相对于配置文件，命令行路径相对于当前目录。WizardNebula、TheWing、M27、M16、M20 的 RGB 用于训练，M78 验证，M45 不参与选模。`目标/RGB`、`目标/SHO`、`目标/L` 以父目录名作为天体 ID，其余用配对目录名；同一天体不得跨训练与验证集。不要混入窄带、灰度或未对齐的图像。大图裁块避开四边各 10%，以减轻配准黑边影响。
+
+[`res/denoise/`](res/denoise/) 的原始数据来自 **Moana Project**（[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)）：[Wizard Nebula](https://erellaz.com/moana/open-datasets/wizard-nebula/)、[The Wing](https://erellaz.com/moana/open-datasets/the-wing/)、[M78](https://erellaz.com/moana/open-datasets/m78/)、[M27](https://erellaz.com/moana/open-datasets/m27/)、[M16](https://erellaz.com/moana/open-datasets/m16/)、[M20](https://erellaz.com/moana/open-datasets/trifid-nebula/)、[Tadpole](https://erellaz.com/moana/open-datasets/tadpole/)、[M45](https://erellaz.com/moana/open-datasets/m45/)。这里发布的是重新配准、叠加和拉伸后的 PNG，不含原始帧。`light.png` 为短曝光亮场叠加，`truth.png` 为校准后的长曝光参考图。
 
 训练使用随机裁块、同步旋转和翻转。总损失为亮度 MAE + `chroma_weight` × 色差 MAE（R−Y、B−Y）+ `star_weight` × 参考图局部亮峰周围的亮度对比度误差。星点约束是近似方法，不保证测光保真。验证固定取样，`patience` 轮未改善就早停（0 关闭）。
 

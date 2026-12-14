@@ -149,7 +149,7 @@ def main() -> None:
 
     web = cmds.add_parser("web", help="local PNG training dashboard")
     web.add_argument("--config", type=Path, default=Path("configs/denoise.toml"))
-    web.add_argument("--data-root", type=Path, default=Path("../../GitProject"))
+    web.add_argument("--data-root", type=Path, default=Path("res/denoise"))
     web.add_argument("--runs", type=Path, default=Path("runs"))
     web.add_argument("--port", type=int, default=8765)
     web.set_defaults(run_command=_web)
