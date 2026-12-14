@@ -4,3 +4,5 @@ res/m8_t1p1/*.fits filter=lfs diff=lfs merge=lfs -text
 res/m8_t1p1/*.png filter=lfs diff=lfs merge=lfs -text
 res/rosette_p1/*.fits filter=lfs diff=lfs merge=lfs -text
 res/rosette_p1/*.png filter=lfs diff=lfs merge=lfs -text
+res/ngc7000/*.fits filter=lfs diff=lfs merge=lfs -text
+res/ngc7000/*.png filter=lfs diff=lfs merge=lfs -text

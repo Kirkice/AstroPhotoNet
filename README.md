@@ -131,6 +131,12 @@ ONNX 文件只包含网络，输入为固定大小的 `NCHW float32` 六通道�
 
 原始素材：[Moana Project — Rosette nebula](https://erellaz.com/moana/open-datasets/rosette-nebula/)，署名 **Moana Project**，原数据许可 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)。本仓库只发布重新配准、叠加的结果，不含原始素材。
 
+## NGC 7000 北美星云叠加对照
+
+[`res/ngc7000/`](res/ngc7000/) 发布 Cygnus Wall 视场的短曝光 `light.fits`、深曝光 `truth.fits` 及对应 PNG 预览。`light` 共 45 分钟，SII、Hα、OIII 各取 3 张 300 秒亮场直接叠加；`truth` 用相同的配准参考，将两包共 282 张亮场经 300 秒主暗场和 SHO 主平场校准后叠加，累计 23 小时 30 分钟。两个 4656×3520 的线性 FITS 通道顺序为 SII、Hα、OIII，不是自然色 RGB。用 `git lfs pull --include="res/ngc7000/*"` 下载四个文件。
+
+原始素材：[Moana Project — NGC 7000](https://erellaz.com/moana/open-datasets/ngc-7000/)，署名 **Moana Project**，原数据许可 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)。本仓库只发布重新配准、叠加的结果，不含原始素材。
+
 ## 数据与许可
 
 [下载清单](deep_sky_downloads.md)和 [CSV 索引](deep_sky_pairs.csv)记录了亮场包、同源成片与来源。代码使用 [MIT](LICENSE) 许可；第三方照片、亮场和校准数据不受本项目许可证授权，按各来源条款核对训练与发布权限。除上文点名的模型外，不提交原始数据、权重或 `output/`、`runs/` 下的试验产物。
