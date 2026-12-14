@@ -1,11 +1,13 @@
 import argparse
 import json
+import sys
 from pathlib import Path
 
 import torch
 
 from .data import prepare_pair
-from .images import PREPROCESSING, preprocess, read_linear, write_finished
+from .images import PREPROCESSING, preprocess, read_finished, read_linear, write_finished
+from .denoise import load_denoiser, train_png
 from .model import check_tile, load_model, predict_tiled
 from .postprocess import POSTPROCESSING, coverage_feather, protect_compact_sources
 from .stack import stack_rgb
@@ -30,8 +32,24 @@ def _train(args) -> None:
     train(resolve_training_args(args))
 
 
+def _train_png(args) -> None:
+    train_png(resolve_training_args(args))
+
+
+def _denoise(args) -> None:
+    if args.source.resolve() == args.output.resolve():
+        raise ValueError("choose an output different from the input image")
+    device = get_device(args.device)
+    print(f"Denoising on {device}", file=sys.stderr)
+    model = load_denoiser(args.checkpoint, device)
+    source = read_finished(args.source)
+    result = predict_tiled(model, source, device, args.tile, args.halo)
+    write_finished(args.output, result)
+
+
 def _infer(args) -> None:
     device = get_device(args.device)
+    print(f"Inference on {device}", file=sys.stderr)
     model = load_model(args.checkpoint, device)
     inputs, valid = preprocess(read_linear(args.source))
     result = predict_tiled(model, inputs, device, args.tile, args.halo)
@@ -71,6 +89,11 @@ def _tile_flags(parser) -> None:
     parser.add_argument("--halo", type=int, default=96)
 
 
+def _web(args) -> None:
+    from .web import serve
+    serve(args.config, args.data_root, args.runs, args.port)
+
+
 def main() -> None:
     cli = argparse.ArgumentParser(prog="sirlimax", description="Paired residual U-Net for deep-sky post-processing")
     cmds = cli.add_subparsers(dest="command", required=True)
@@ -96,12 +119,25 @@ def main() -> None:
     add_training_arguments(fit)
     fit.set_defaults(run_command=_train)
 
+    png = cmds.add_parser("train-png", argument_default=argparse.SUPPRESS,
+                          help="train an RGB denoiser on aligned light.png / truth.png directories")
+    add_training_arguments(png, png=True)
+    png.set_defaults(run_command=_train_png)
+
+    denoise = cmds.add_parser("denoise", help="restore a stretched RGB image with a train-png checkpoint")
+    denoise.add_argument("--source", type=Path, required=True)
+    denoise.add_argument("--checkpoint", type=Path, required=True)
+    denoise.add_argument("--output", type=Path, required=True)
+    denoise.add_argument("--device", default="auto")
+    _tile_flags(denoise)
+    denoise.set_defaults(run_command=_denoise)
+
     infer = cmds.add_parser("infer", help="enhance a linear FITS and save lossless 16-bit sRGB")
     infer.add_argument("--source", type=Path, required=True)
     infer.add_argument("--checkpoint", type=Path, required=True)
     infer.add_argument("--output", type=Path, required=True)
     infer.add_argument("--baseline", type=Path, help="also save the deterministic tone-mapped baseline")
-    infer.add_argument("--device", default="auto")
+    infer.add_argument("--device", default="auto", help="auto, cpu, cuda, mps or a PyTorch device string")
     _tile_flags(infer)
     infer.set_defaults(run_command=_infer)
 
@@ -110,6 +146,13 @@ def main() -> None:
     export.add_argument("--output", type=Path, required=True)
     _tile_flags(export)
     export.set_defaults(run_command=_export)
+
+    web = cmds.add_parser("web", help="local PNG training dashboard")
+    web.add_argument("--config", type=Path, default=Path("configs/denoise.toml"))
+    web.add_argument("--data-root", type=Path, default=Path("../../GitProject"))
+    web.add_argument("--runs", type=Path, default=Path("runs"))
+    web.add_argument("--port", type=int, default=8765)
+    web.set_defaults(run_command=_web)
 
     args = cli.parse_args()
     try:

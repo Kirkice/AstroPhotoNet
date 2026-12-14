@@ -1,0 +1,23 @@
+# Paths relative to configs/. Reserve M45/RGB for testing only.
+train = [
+  "../../../GitProject/WizardNebula",
+  "../../../GitProject/TheWing/RGB",
+  "../../../GitProject/M27/RGB",
+  "../../../GitProject/M16/RGB",
+  "../../../GitProject/M20/RGB",
+]
+val = ["../../../GitProject/M78"]
+run = "../runs/denoise-rgb"
+
+device = "auto"
+width = 16
+patch = 256
+batch = 4
+steps = 200
+epochs = 100
+val_patches = 32
+seed = 44
+lr = 0.0002
+chroma_weight = 1.0
+star_weight = 0.2
+patience = 15

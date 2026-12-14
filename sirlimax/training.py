@@ -12,7 +12,14 @@ from .model import ARCHITECTURE, LEGACY_ARCHITECTURE, ResidualUNet, read_checkpo
 
 
 def get_device(value: str) -> torch.device:
-    return torch.device("cuda" if torch.cuda.is_available() else "cpu") if value == "auto" else torch.device(value)
+    if value == "auto":
+        if torch.cuda.is_available():
+            return torch.device("cuda")
+        return torch.device("mps" if torch.backends.mps.is_available() else "cpu")
+    device = torch.device(value)
+    if device.type == "mps" and not torch.backends.mps.is_available():
+        raise ValueError("MPS is unavailable; check your Mac and PyTorch installation or use --device cpu")
+    return device
 
 
 def _gradient_error(difference: torch.Tensor, valid: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
@@ -63,6 +70,9 @@ def train(args) -> None:
         if not args.override_gradient_weight:
             gradient_weight = previous.get("gradient_weight", 0.0)
     device = get_device(args.device)
+    print(f"Training on {device}", file=sys.stderr)
+    # Metal does not support double-precision tensors.
+    metrics_dtype = torch.float32 if device.type == "mps" else torch.float64
     torch.manual_seed(args.seed)
     model = ResidualUNet(width, architecture).to(device)
     optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr)
@@ -87,7 +97,7 @@ def train(args) -> None:
         for epoch in range(start_epoch, start_epoch + args.epochs):
             training.epoch = epoch
             model.train()
-            totals = torch.zeros(4, device=device, dtype=torch.float64)
+            totals = torch.zeros(4, device=device, dtype=metrics_dtype)
             for inputs, target, valid in train_loader:
                 inputs, target, valid = inputs.to(device), target.to(device), valid.to(device)
                 pixels = valid.sum() * 3
@@ -111,7 +121,7 @@ def train(args) -> None:
             if holdout:
                 model.eval()
                 with torch.inference_mode():
-                    totals = torch.zeros(5, device=device, dtype=torch.float64)
+                    totals = torch.zeros(5, device=device, dtype=metrics_dtype)
                     for inputs, target, valid in val_loader:
                         inputs, target, valid = inputs.to(device), target.to(device), valid.to(device)
                         prediction = model(inputs)

@@ -18,30 +18,38 @@ _OPTIONS = {
     "seed": (44, "random seed"),
     "lr": (3e-4, "AdamW learning rate"),
     "gradient_weight": (0.2, "weight of the masked multiscale RGB gradient loss"),
-    "device": ("auto", "auto, cpu, cuda or a PyTorch device string"),
+    "device": ("auto", "auto, cpu, cuda, mps or a PyTorch device string"),
 }
-_KEYS = {*_OPTIONS, "train", "val", "run", "train_only", "resume"}
+_PNG_OPTIONS = {key: spec for key, spec in _OPTIONS.items() if key != "gradient_weight"}
+_PNG_OPTIONS.update(
+    chroma_weight=(1.0, "weight of the color residual relative to luminance"),
+    star_weight=(0.2, "weight of compact-source contrast preservation"),
+    patience=(15, "stop after this many epochs without validation improvement; 0 disables"),
+)
+_KEYS = {"train", "val", "run", "train_only", "resume"}
 
 
-def add_training_arguments(parser: ArgumentParser) -> None:
+def add_training_arguments(parser: ArgumentParser, *, png: bool = False) -> None:
+    parser.set_defaults(png=png)
     parser.add_argument("--config", type=Path, help="TOML training config; explicit CLI arguments take precedence")
     parser.add_argument("--train", type=Path, nargs="+", metavar="PAIR")
     split = parser.add_mutually_exclusive_group()
     split.add_argument("--val", type=Path, nargs="+", metavar="PAIR")
-    split.add_argument("--train-only", action="store_true", default=SUPPRESS, help="train without validation; produces last.pt only")
+    if not png:
+        split.add_argument("--train-only", action="store_true", default=SUPPRESS, help="train without validation; produces last.pt only")
     parser.add_argument("--run", type=Path, help="new directory for weights and metrics")
     parser.add_argument("--resume", type=Path, metavar="CHECKPOINT", help="continue from saved weights and optimizer state when available")
-    for key, (default, description) in _OPTIONS.items():
+    for key, (default, description) in (_PNG_OPTIONS if png else _OPTIONS).items():
         parser.add_argument("--" + key.replace("_", "-"), type=type(default), help=f"{description} (default: {default})")
 
 
-def _load_config(path: Path) -> dict:
+def _load_config(path: Path, specs: dict) -> dict:
     try:
         with path.open("rb") as stream:
             values = tomllib.load(stream)
     except tomllib.TOMLDecodeError as exc:
         raise ValueError(f"{path}: invalid training TOML: {exc}") from exc
-    unknown = values.keys() - _KEYS
+    unknown = values.keys() - _KEYS - specs.keys()
     if unknown:
         raise ValueError(f"{path}: unknown training config key(s): {', '.join(sorted(unknown))}")
     base = path.resolve().parent
@@ -55,7 +63,7 @@ def _load_config(path: Path) -> dict:
                 raise ValueError(f"{path}: {key} must be a nonempty path string")
             values[key] = (base / value).resolve()
         else:
-            expected = bool if key == "train_only" else type(_OPTIONS[key][0])
+            expected = bool if key == "train_only" else type(specs[key][0])
             if type(value) is not expected and not (expected is float and type(value) is int):
                 raise ValueError(f"{path}: {key} must be {expected.__name__}")
     return values
@@ -63,13 +71,15 @@ def _load_config(path: Path) -> dict:
 
 def resolve_training_args(args: Namespace) -> Namespace:
     config = getattr(args, "config", None)
-    values = _load_config(config) if config else {}
-    overrides = {k: v for k, v in vars(args).items() if k in _KEYS}
+    png = getattr(args, "png", False)
+    specs = _PNG_OPTIONS if png else _OPTIONS
+    values = _load_config(config, specs) if config else {}
+    overrides = {k: v for k, v in vars(args).items() if k in _KEYS or k in specs}
     if "val" in overrides:
         values.pop("train_only", None)
     elif "train_only" in overrides:
         values.pop("val", None)
-    options = {key: spec[0] for key, spec in _OPTIONS.items()}
+    options = {key: spec[0] for key, spec in specs.items()}
     options.update(train=None, val=None, run=None, train_only=False, resume=None)
     options.update(values)
     options.update(overrides)
@@ -79,12 +89,17 @@ def resolve_training_args(args: Namespace) -> Namespace:
     options["override_gradient_weight"] = "gradient_weight" in values or "gradient_weight" in overrides
     if not options["train"] or options["run"] is None:
         raise ValueError("set train and run in the training config, or pass --train and --run")
+    if png and (not options["val"] or options["train_only"]):
+        raise ValueError("train-png requires validation fields (--val)")
     if bool(options["val"]) == options["train_only"]:
         raise ValueError("choose exactly one validation mode: --val / val, or --train-only / train_only = true")
     if not isfinite(options["lr"]) or options["lr"] <= 0:
         raise ValueError("learning rate must be finite and positive")
-    if not isfinite(options["gradient_weight"]) or options["gradient_weight"] < 0:
-        raise ValueError("gradient weight must be finite and nonnegative")
+    for key in (("chroma_weight", "star_weight") if png else ("gradient_weight",)):
+        if not isfinite(options[key]) or options[key] < 0:
+            raise ValueError(f"{key.replace('_', ' ')} must be finite and nonnegative")
+    if png and options["patience"] < 0:
+        raise ValueError("patience must be nonnegative")
     if options["seed"] < 0:
         raise ValueError("seed must be nonnegative")
     return Namespace(**options)

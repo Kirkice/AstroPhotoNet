@@ -4,7 +4,58 @@
 
 模型输出是用于观看的 sRGB，不是测光数据，也不替代暗场、平场或亮场叠加。请保留原始线性 FITS。
 
-## 安装与 RTX 加速
+## 本机训练工作台
+
+在仓库根目录激活 `.venv`，运行 `python -m sirlimax web`，打开 <http://127.0.0.1:8765/>。无需安装 Node.js。默认扫描 `../../GitProject` 中的 `light.png` / `truth.png`，从 `configs/denoise.toml` 读取初始分组和参数。可用 `--data-root`、`--config`、`--runs`、`--port` 更换目录、配置或端口。添加数据后重启服务即可重新扫描。
+
+在「工作流」中，点「配置数据集」选择训练与验证天体，点缩略图查看配对。筛选器只改变显示，不改变分组。在裁块、模型和训练节点直接编辑下一次实验的参数。连线表示固定训练流程，拖动节点标题可调整布局，拖动空白平移，滚轮缩放，按 F 适应画布。手机上按节点顺序显示。
+
+右侧预览与损失来自已记录的实验，不会因修改参数而改变。每次只运行一个实验。训练监控显示实时步数、每轮损失与 MAE、可切换轮次的验证裁块和日志。关闭浏览器不影响训练；停止任务或用 Ctrl+C 退出服务会丢弃未完成的一轮。已保存 `last.pt` 的网页实验可从历史记录追加轮数。实验参数、状态和日志在输出目录的 `.web/` 中。
+
+## RGB PNG 降噪（独立于 FITS 后期）
+
+激活下方的虚拟环境后，在仓库根目录运行。`train-png` 直接读取已配准、同尺寸的 `light.png` / `truth.png`（8 或 16 位 RGB），不需要 `prepare`。输入为已拉伸的图像，不是线性测光数据。三通道残差 U-Net 从原图开始学习修正，不能和六通道 FITS 权重互换。
+
+```bash
+python -m sirlimax train-png --config configs/denoise.toml
+# 中断后从上一轮继续，--epochs 是追加轮数
+python -m sirlimax train-png --config configs/denoise.toml --resume runs/denoise-rgb/last.pt --epochs 10
+# 使用验证损失最低的权重处理独立测试图
+python -m sirlimax denoise --checkpoint runs/denoise-rgb/best.pt \
+  --source ../../GitProject/M45/RGB/light.png --output output/M45.png
+```
+
+`configs/denoise.toml` 的路径相对于配置文件，命令行路径相对于当前目录。示例使用 `Develop/AIProject/SirilMax-ResNet` 和 `Develop/GitProject` 目录布局。WizardNebula、TheWing、M27、M16、M20 用于训练，M78 验证，M45 不参与选模。`目标/RGB`、`目标/SHO`、`目标/L` 以父目录名作为天体 ID，其余用配对目录名；同一天体不得跨训练与验证集。不要混入窄带、灰度或未对齐的图像。大图裁块避开四边各 10%，以减轻配准黑边影响。
+
+训练使用随机裁块、同步旋转和翻转。总损失为亮度 MAE + `chroma_weight` × 色差 MAE（R−Y、B−Y）+ `star_weight` × 参考图局部亮峰周围的亮度对比度误差。星点约束是近似方法，不保证测光保真。验证固定取样，`patience` 轮未改善就早停（0 关闭）。
+
+每轮刷新 `curves.png`、`preview.png`、`metrics.jsonl` 和 `last.pt`，改善时更新 `best.pt`。`previews/0001/` 等目录保存固定验证裁块的四张 16 位图：原图、预测、参考、残差（中灰表示无变化，差值放大 4 倍）。比较 `val_mae` 与未处理的 `baseline_val_mae`，越小越好。续训保留历史最优成绩、AdamW 状态和采样轮次，保持数据、图块、种子、网络宽度与损失权重不变。另开实验请用 `--run` 指定新目录。
+
+## 安装与 GPU 加速
+
+训练和推理默认使用 `--device auto`，按 CUDA → MPS → CPU 的顺序选择可用设备。启动时会打印实际使用的设备。可用 `--device cpu` 强制使用 CPU。
+
+### macOS（Apple Silicon）
+
+在仓库根目录使用原生 arm64 Python 3.12 创建环境。已有 `.venv` 时只需激活：
+
+```bash
+python3.12 -m venv .venv
+source .venv/bin/activate
+python -m pip install -e '.[onnx]'
+python -c "import torch; print(torch.__version__, torch.backends.mps.is_available())"
+```
+
+检查结果为 `True` 时可用 `--device mps` 指定 Apple GPU。已有线性叠加 FITS 时，无需训练即可使用随仓库提供的权重（将 `source.fits` 换成实际路径）：
+
+```bash
+python -m sirlimax infer --source source.fits --checkpoint models/m15-soft-tone-v2.pt \
+  --output output/enhanced.png --baseline output/baseline.png --device mps
+```
+
+准备好配对数据后，可用 `python -m sirlimax train --config configs/train.toml` 训练。
+
+### Windows（NVIDIA RTX）
 
 Windows PowerShell，在仓库根目录运行。已有 `.venv` 时可跳过创建；更新项目后重新安装依赖：
 
@@ -17,7 +68,7 @@ $py = '.\.venv\Scripts\python.exe'
 
 需要 Python 3.10 或更新版本。`[onnx]` 提供 ONNX 导出和运行时验证依赖；只训练或使用 PyTorch 推理时可改为 `-e .`。
 
-训练和推理支持 NVIDIA RTX 的 **PyTorch/CUDA** 加速，无需 RTXNS 或 Slang。`--device auto` 优先选 CUDA，否则使用 CPU；`--device cuda` 显式要求使用 GPU。若新环境检测不到 CUDA，按 [PyTorch 安装指南](https://pytorch.org/get-started/locally/)给同一环境安装与显卡驱动兼容的 CUDA 版 PyTorch，然后检查：
+训练和推理支持 NVIDIA RTX 的 **PyTorch/CUDA** 加速，无需 RTXNS 或 Slang。`--device cuda` 显式要求使用 NVIDIA GPU。若新环境检测不到 CUDA，按 [PyTorch 安装指南](https://pytorch.org/get-started/locally/)给同一环境安装与显卡驱动兼容的 CUDA 版 PyTorch，然后检查：
 
 ```powershell
 & $py -c "import torch; print(torch.__version__, torch.cuda.is_available())"

@@ -24,3 +24,6 @@ sirlimax = "sirlimax.cli:main"
 
 [tool.setuptools]
 packages = ["sirlimax"]
+
+[tool.setuptools.package-data]
+sirlimax = ["static/*.html", "static/*.css", "static/*.js"]

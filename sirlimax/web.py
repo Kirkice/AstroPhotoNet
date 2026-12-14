@@ -1,0 +1,328 @@
+"""Loopback-only dashboard for the existing train-png command."""
+import argparse
+import json
+import math
+import mimetypes
+import os
+import re
+import struct
+import subprocess
+import sys
+import threading
+import time
+from functools import lru_cache
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
+
+import cv2
+import torch
+
+from .png_data import png_field
+from .train_config import _PNG_OPTIONS, resolve_training_args
+from .training import get_device
+
+STATIC = Path(__file__).with_name('static')
+NAME = re.compile(r'[\w][\w.-]{0,79}')
+DECODE = threading.Semaphore(2)
+
+
+def image_info(path):
+    with path.open('rb') as stream:
+        header = stream.read(26)
+    if len(header) != 26 or header[:8] != b'\x89PNG\r\n\x1a\n':
+        raise ValueError('无效的 PNG')
+    return struct.unpack('>IIBB', header[16:26])
+
+
+def discover(root):
+    pairs = {}
+    for source in sorted(root.rglob('light.png')):
+        folder = source.parent
+        target = folder / 'truth.png'
+        if not target.is_file() or not all(p.resolve().is_relative_to(root) for p in (source, target)):
+            continue
+        try:
+            w, h, depth, color = image_info(source)
+            tw, th, bits, tc = image_info(target)
+        except (ValueError, OSError):
+            continue
+        issue = ''
+        if (w, h) != (tw, th):
+            issue = '尺寸不匹配'
+        elif color != 2 or tc != 2 or depth not in (8, 16) or bits not in (8, 16):
+            issue = '需要 RGB 图像'
+        key = folder.relative_to(root).as_posix()
+        pairs[key] = dict(id=key, field=png_field(folder), width=w, height=h, depth=depth, issue=issue)
+    return pairs
+
+
+@lru_cache(maxsize=64)
+def thumbnail(path, mtime):
+    with DECODE:
+        image = cv2.imread(str(path), cv2.IMREAD_REDUCED_COLOR_8)
+        if image is None:
+            raise ValueError('图片读取失败')
+        ok, buf = cv2.imencode('.jpg', image, [cv2.IMWRITE_JPEG_QUALITY, 90])
+        if not ok:
+            raise ValueError('图片编码失败')
+        return buf.tobytes()
+
+
+def history(path):
+    if not path.is_file():
+        return []
+    with path.open(encoding='utf-8') as stream:
+        return [json.loads(line) for line in stream if line.endswith('\n')]
+
+
+def log_tail(path):
+    if not path.is_file():
+        return []
+    with path.open('rb') as stream:
+        stream.seek(max(0, path.stat().st_size - 16384))
+        return stream.read().decode('utf-8', errors='replace').splitlines()[-60:]
+
+
+class Dashboard:
+    def __init__(self, config, root, runs):
+        args = resolve_training_args(argparse.Namespace(config=config, png=True))
+        self.root = root.resolve(strict=True)
+        self.runs = runs.resolve()
+        self.directory = self.runs / '.web'
+        self.directory.mkdir(parents=True, exist_ok=True)
+        self.options = {k: getattr(args, k) for k in _PNG_OPTIONS}
+        self.pairs = discover(self.root)
+        self.roles = {k: 'train' if self.root / k in args.train else 'val' if self.root / k in args.val else 'off'
+                      for k in self.pairs}
+        self.devices = ['auto', 'cpu']
+        if torch.backends.mps.is_available():
+            self.devices.append('mps')
+        if torch.cuda.is_available():
+            self.devices.append('cuda')
+        self.lock = threading.Lock()
+        self.process = None
+        self.active = None
+
+    def _meta(self, name):
+        return self.directory / f'{name}.json'
+
+    def _save(self, item):
+        path = self._meta(item['name'])
+        tmp = path.with_suffix('.tmp')
+        tmp.write_text(json.dumps(item), encoding='utf-8')
+        tmp.replace(path)
+
+    def _watch(self, process):
+        process.wait()
+        with self.lock:
+            if self.process is process:
+                self._update()
+
+    def shutdown(self):
+        with self.lock:
+            process = self.process
+            if process is not None and process.poll() is None:
+                self.active['status'] = 'stopping'
+                process.terminate()
+        if process is not None:
+            self._watch(process)
+
+    def _update(self):
+        if self.process is None or self.process.poll() is None:
+            return
+        item = self.active
+        if item['status'] == 'stopping':
+            item['status'] = 'stopped'
+        else:
+            item['status'] = 'failed' if self.process.returncode else 'done'
+        item['ended'] = time.time()
+        self._save(item)
+        self.process = self.active = None
+
+    def _run(self, name):
+        if not isinstance(name, str) or not NAME.fullmatch(name) or (self.runs / name).is_symlink():
+            raise ValueError('实验名仅支持中英文、数字、点、下划线和短横线，最多 80 个字符')
+        return self.runs / name
+
+    def _read(self, name):
+        self._run(name)
+        data = json.loads(self._meta(name).read_text(encoding='utf-8'))
+        if data['status'] in ('running', 'stopping') and data != self.active:
+            data['status'] = 'interrupted'
+        return data
+
+    def catalog(self):
+        return dict(root=str(self.root), runs=str(self.runs), pairs=list(self.pairs.values()), roles=self.roles,
+                    options=self.options, devices=self.devices, device=str(get_device('auto')))
+
+    def state(self, name):
+        with self.lock:
+            self._update()
+            items = sorted((self._read(p.stem) for p in self.directory.glob('*.json')), key=lambda r: -r['started'])
+            names = [item['name'] for item in items]
+            selected = name or (names[0] if names else None)
+            result = dict(names=names, active=self.active and self.active['name'], job=None)
+            if selected:
+                job = self._read(selected)
+                folder = self._run(selected)
+                result.update(job=job, records=history(folder / 'metrics.jsonl'),
+                              logs=log_tail(self.directory / f'{selected}.log'), resume=(folder / 'last.pt').is_file())
+            return result
+
+    def start(self, data):
+        with self.lock:
+            self._update()
+            if self.active:
+                raise ValueError('已有训练任务运行中')
+            name = data.get('name')
+            folder = self._run(name)
+            resume = data.get('resume') is True
+            options, roles = data.get('options'), data.get('roles')
+            if not isinstance(options, dict) or options.keys() != self.options.keys() or not isinstance(roles, dict):
+                raise ValueError('训练配置不完整')
+            if resume:
+                old = self._read(name)
+                if not (folder / 'last.pt').is_file():
+                    raise ValueError('没有可续训的 last.pt')
+                if roles != old['roles'] or any(options[k] != old['options'][k] for k in options if k != 'epochs'):
+                    raise ValueError('续训只可修改追加轮数')
+            elif folder.exists() or self._meta(name).exists():
+                raise ValueError('实验名已使用，请更名或选择续训')
+            if options['device'] not in self.devices:
+                raise ValueError('设备不可用')
+            for k, (default, _) in _PNG_OPTIONS.items():
+                v = options[k]
+                if isinstance(default, int) and (type(v) is not int or v < (0 if k in {'seed','patience'} else 1)):
+                    raise ValueError(f'{k} 需要有效整数')
+                if isinstance(default, float) and (type(v) not in (int, float) or not math.isfinite(v) or v < 0):
+                    raise ValueError(f'{k} 需要非负数')
+            if options['lr'] == 0 or options['patch'] % 8:
+                raise ValueError('学习率必须为正，裁块边长必须为 8 的倍数')
+            groups = {'train': [], 'val': []}
+            fields = set()
+            for key, role in roles.items():
+                if role == 'off':
+                    continue
+                pair = self.pairs.get(key)
+                if not pair or not isinstance(role, str) or role not in groups or pair['issue']:
+                    raise ValueError(f'不可用的数据：{key}')
+                if min(pair['height'], pair['width']) < options['patch']:
+                    raise ValueError(f'{key} 小于裁块尺寸')
+                if pair['field'] in fields:
+                    raise ValueError('同一天体只能选择一组，避免训练与验证泄漏')
+                fields.add(pair['field'])
+                groups[role].append(str(self.root / key))
+            if not all(groups.values()):
+                raise ValueError('请至少选择一个训练天体和一个验证天体')
+            cmd = [sys.executable, '-u', '-m', 'sirlimax', 'train-png', '--run', str(folder)]
+            for group, paths in groups.items():
+                cmd.extend(['--' + group, *paths])
+            for k, v in options.items():
+                cmd.extend(['--' + k.replace('_', '-'), str(v)])
+            if resume:
+                cmd.extend(['--resume', str(folder / 'last.pt')])
+            item = dict(name=name, roles=roles, options=options, started=time.time(), status='running',
+                        start_epoch=len(history(folder / 'metrics.jsonl')), device=str(get_device(options['device'])))
+            with (self.directory / f'{name}.log').open('a', encoding='utf-8') as log:
+                print(f"[{time.strftime('%H:%M:%S')}] {'Resume' if resume else 'Start'} · {name}", file=log, flush=True)
+                self.process = subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT, start_new_session=True,
+                                                env=dict(os.environ, SIRLIMAX_PROGRESS='1'))
+            self.active = item
+            self._save(item)
+            threading.Thread(target=self._watch, args=(self.process,), daemon=True).start()
+            return dict(name=name)
+
+    def stop(self, name):
+        with self.lock:
+            self._update()
+            if not self.active or self.active['name'] != name:
+                raise ValueError('该任务未在训练')
+            self.active['status'] = 'stopping'
+            self._save(self.active)
+            self.process.terminate()
+            return dict(name=name)
+
+    def image(self, q):
+        kind = q.get('kind')
+        if 'pair' in q:
+            if q['pair'] not in self.pairs or kind not in ('light', 'truth'):
+                raise ValueError('无效图片')
+            path = self.root / q['pair'] / (kind + '.png')
+            if not path.resolve().is_relative_to(self.root):
+                raise ValueError('无效路径')
+            return thumbnail(path, path.stat().st_mtime_ns), 'image/jpeg'
+        folder = self._run(q.get('name'))
+        if kind not in ('light', 'truth', 'prediction', 'residual'):
+            raise ValueError('无效预览')
+        path = folder / 'previews' / f"{int(q['epoch']):04d}" / (kind + '.png')
+        if not path.resolve().is_relative_to(folder):
+            raise ValueError('无效路径')
+        return path.read_bytes(), 'image/png'
+
+
+class Handler(BaseHTTPRequestHandler):
+    def _send(self, status, data, mime='application/json'):
+        body = data if isinstance(data, bytes) else json.dumps(data).encode()
+        self.send_response(status)
+        self.send_header('Content-Type', mime)
+        self.send_header('Content-Length', str(len(body)))
+        self.send_header('Cache-Control', 'no-store')
+        self.send_header('X-Content-Type-Options', 'nosniff')
+        self.send_header('Content-Security-Policy', "default-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _route(self):
+        host = self.headers.get('Host')
+        if host not in {f'{h}:{self.server.server_port}' for h in ('127.0.0.1','localhost')} or self.headers.get('Origin', f'http://{host}') != f'http://{host}':
+            return self._send(403, {'error':'仅允许本机访问'})
+        app = self.server.dashboard
+        url = urlsplit(self.path)
+        q = {k:v[0] for k,v in parse_qs(url.query).items()}
+        if self.command == 'POST':
+            size = int(self.headers.get('Content-Length', 0))
+            if self.headers.get_content_type() != 'application/json' or not 0 < size <= 65536:
+                raise ValueError('无效请求')
+            data = json.loads(self.rfile.read(size))
+            if not isinstance(data, dict):
+                raise ValueError('无效请求')
+            if url.path == '/api/start':
+                return self._send(200, app.start(data))
+            if url.path == '/api/stop':
+                return self._send(200, app.stop(data.get('name')))
+        elif url.path == '/api/catalog':
+            return self._send(200, app.catalog())
+        elif url.path == '/api/state':
+            return self._send(200, app.state(q.get('name')))
+        elif url.path == '/api/image':
+            return self._send(200, *app.image(q))
+        elif url.path in ('/', '/app.js', '/style.css'):
+            path = STATIC / (url.path[1:] or 'index.html')
+            return self._send(200, path.read_bytes(), mimetypes.guess_type(path.name)[0] + '; charset=utf-8')
+        self._send(404, {'error':'不存在'})
+
+    def do_GET(self):
+        try:
+            self._route()
+        except (BrokenPipeError, ConnectionResetError):
+            return
+        except (ValueError, OSError, KeyError) as exc:
+            self._send(400, {'error':str(exc)})
+
+    do_POST = do_GET
+
+    def log_message(self, fmt, *args):
+        if args and len(args) > 1 and str(args[1]) != '200':
+            super().log_message(fmt, *args)
+
+
+def serve(config, root, runs, port):
+    app = Dashboard(config, root, runs)
+    with ThreadingHTTPServer(('127.0.0.1', port), Handler) as server:
+        server.dashboard = app
+        print(f'http://127.0.0.1:{server.server_port}', flush=True)
+        try:
+            server.serve_forever()
+        except KeyboardInterrupt:
+            app.shutdown()

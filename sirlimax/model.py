@@ -9,6 +9,8 @@ from .images import PREPROCESSING
 
 LEGACY_ARCHITECTURE = "residual-unet-6x3-v1"
 ARCHITECTURE = "residual-unet-6x3-headroom-v2"
+DENOISER = "residual-unet-rgb-denoise-v1"
+PNG_PREPROCESSING = "rgb-unit-range-v1"
 
 
 def bounded_residual(baseline: torch.Tensor, delta: torch.Tensor) -> torch.Tensor:
@@ -49,7 +51,8 @@ class ResidualUNet(nn.Module):
         super().__init__()
         self.architecture = architecture
         channels = [width * i for i in (1, 2, 3, 4)]
-        self.stem = nn.Sequential(nn.Conv2d(6, width, 3, padding=1), ResidualBlock(width))
+        channels_in = 3 if architecture == DENOISER else 6
+        self.stem = nn.Sequential(nn.Conv2d(channels_in, width, 3, padding=1), ResidualBlock(width))
         self.down = nn.ModuleList(nn.Sequential(nn.Conv2d(a, b, 2, stride=2), ResidualBlock(b)) for a, b in zip(channels, channels[1:]))
         self.up = nn.ModuleList(Up(b, a) for a, b in reversed(list(zip(channels, channels[1:]))))
         self.output = nn.Conv2d(width, 3, 1)
@@ -64,7 +67,8 @@ class ResidualUNet(nn.Module):
             x = down(x)
         for up, skip in zip(self.up, reversed(skips)):
             x = up(x, skip)
-        baseline, delta = inputs[:, 3:6], self.output(x)
+        baseline = inputs if self.architecture == DENOISER else inputs[:, 3:6]
+        delta = self.output(x)
         if self.architecture == LEGACY_ARCHITECTURE:
             return baseline + delta
         return bounded_residual(baseline, delta)
