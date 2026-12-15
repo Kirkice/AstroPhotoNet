@@ -216,25 +216,25 @@ ONNX 文件只包含网络，输入为固定大小的 `NCHW float32` 六通道�
 
 ## LBN 777 小鹰星云叠加对照
 
-[`res/lbn777/`](res/lbn777/) 的 `light.fits` 与 `truth.fits` 使用同一批 131 张 RGB 亮场和相同配准。`light` 只叠加亮场，`truth` 先用 120 秒主暗场和 RGB 主平场校准。FITS 是原尺寸线性结果，PNG 仅供预览。四个文件由 Git LFS 管理，可用 `git lfs pull --include="res/lbn777/*"` 下载。
+[`res/lbn777/`](res/lbn777/) 的 `light.png` 与 `truth.png` 使用同一批 131 张 RGB 亮场和相同配准。`light` 只叠加亮场，`truth` 先用 120 秒主暗场和 RGB 主平场校准。用 `git lfs pull --include="res/lbn777/*.png"` 下载两张预览图。
 
 原始素材：[Moana Project — Baby Eagle](https://erellaz.com/moana/open-datasets/baby-eagle/)，署名 **Moana Project**，原数据许可 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)。本仓库发布的是重新配准、叠加的结果，不含原始素材。
 
 ## M8 礁湖星云叠加对照
 
-[`res/m8_t1p1/`](res/m8_t1p1/) 发布 T1P1 单视场的 `light.fits` 和 `truth.fits`，以及对应 PNG 预览。两套结果使用同一批 54 张 RGB 亮场和相同配准，不混入 L 滤镜数据。`truth` 使用 120 秒主暗场和 RGB 主平场校准；FITS 保留 4656×3520 的线性数据。用 `git lfs pull --include="res/m8_t1p1/*"` 下载四个文件。
+[`res/m8_t1p1/`](res/m8_t1p1/) 的 `light.png` 和 `truth.png` 使用 T1P1 单视场的同一批 54 张 RGB 亮场和相同配准，不混入 L 滤镜数据。`truth` 使用 120 秒主暗场和 RGB 主平场校准。用 `git lfs pull --include="res/m8_t1p1/*.png"` 下载两张预览图。
 
 原始素材：[Moana Project — Lagoon Nebula](https://erellaz.com/moana/open-datasets/lagoon-nebula/)，署名 **Moana Project**，原数据许可 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)。这里发布的是重新配准、叠加的单视场结果，不是作者的拼接成片，也不含原始素材。
 
 ## 玫瑰星云叠加对照
 
-[`res/rosette_p1/`](res/rosette_p1/) 的 `light.fits` 和 `truth.fits` 来自 P1 的 61 张 RGB 亮场（每张 300 秒），不混入窄带数据。两套结果使用相同配准；`truth` 额外使用 300 秒主暗场和 RGB 主平场校准。FITS 保留 4656×3520 的线性数据，PNG 仅供预览。用 `git lfs pull --include="res/rosette_p1/*"` 下载四个文件。
+[`res/rosette_p1/`](res/rosette_p1/) 的 `light.png` 和 `truth.png` 来自 P1 的 61 张 RGB 亮场（每张 300 秒），不混入窄带数据。两套结果使用相同配准；`truth` 额外使用 300 秒主暗场和 RGB 主平场校准。用 `git lfs pull --include="res/rosette_p1/*.png"` 下载两张预览图。
 
 原始素材：[Moana Project — Rosette nebula](https://erellaz.com/moana/open-datasets/rosette-nebula/)，署名 **Moana Project**，原数据许可 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)。本仓库只发布重新配准、叠加的结果，不含原始素材。
 
 ## NGC 7000 北美星云叠加对照
 
-[`res/ngc7000/`](res/ngc7000/) 发布 Cygnus Wall 视场的短曝光 `light.fits`、深曝光 `truth.fits` 及对应 PNG 预览。`light` 共 45 分钟，SII、Hα、OIII 各取 3 张 300 秒亮场直接叠加；`truth` 用相同的配准参考，将两包共 282 张亮场经 300 秒主暗场和 SHO 主平场校准后叠加，累计 23 小时 30 分钟。两个 4656×3520 的线性 FITS 通道顺序为 SII、Hα、OIII，不是自然色 RGB。用 `git lfs pull --include="res/ngc7000/*"` 下载四个文件。
+[`res/ngc7000/`](res/ngc7000/) 发布 Cygnus Wall 视场的短曝光 `light.png` 和深曝光 `truth.png` 预览。`light` 共 45 分钟，SII、Hα、OIII 各取 3 张 300 秒亮场直接叠加；`truth` 用相同的配准参考，将两包共 282 张亮场经 300 秒主暗场和 SHO 主平场校准后叠加，累计 23 小时 30 分钟。通道顺序为 SII、Hα、OIII，不是自然色 RGB。用 `git lfs pull --include="res/ngc7000/*.png"` 下载两张预览图。
 
 原始素材：[Moana Project — NGC 7000](https://erellaz.com/moana/open-datasets/ngc-7000/)，署名 **Moana Project**，原数据许可 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)。本仓库只发布重新配准、叠加的结果，不含原始素材。
 
