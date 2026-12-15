@@ -85,9 +85,14 @@
                   <span>训练 <b id="ntrain"></b></span><span>验证 <b id="nval"></b></span
                   ><span>排除 <b id="noff"></b></span>
                 </div>
-                <button class="secondary wide" id="manage" type="button">
-                  <svg><use href="#layers" /></svg>配置数据集
-                </button>
+                <div class="row dataActions">
+                  <button class="secondary wide" id="manage" type="button">
+                    <svg><use href="#sliders" /></svg>配置数据集
+                  </button>
+                  <button class="secondary wide" id="openLayers" type="button" aria-haspopup="dialog" disabled>
+                    <svg><use href="#layers" /></svg>图层分解
+                  </button>
+                </div>
               </div>
             </article>
             <article class="node violet" id="cropNode" data-x="334" data-y="0">
@@ -195,6 +200,31 @@
         <div class="row libraryFooter">
           <span id="libraryCounts"></span><button class="primary" id="confirmPairs">完成</button>
         </div>
+      </dialog>
+      <dialog id="layerPanel" class="blue" aria-labelledby="layerTitle">
+        <div class="layerToolbar">
+          <h2 id="layerTitle"><svg><use href="#layers" /></svg>图层分解</h2>
+          <label>图像对<select id="layerPair" autofocus></select></label>
+          <label>来源<select id="layerKind">
+            <option value="truth">真值 · truth</option>
+            <option value="light">输入 · light</option>
+          </select></label>
+          <button class="close" aria-label="关闭图层分解">×</button>
+        </div>
+        <div class="row layerInfo">
+          <span>星点 + 星云候选 + 天空背景 → 重建图</span>
+          <div class="controls" id="layerStats" role="status" hidden>
+            <span id="layerSize"></span>
+            <span>归一化重建误差</span>
+            <span>最大 <b id="layerMax"></b></span>
+            <span>平均 <b id="layerMean"></b></span>
+          </div>
+        </div>
+        <div id="layerState">
+          <p id="layerNotice" role="status"></p>
+          <button class="secondary" id="retryLayers" hidden>重新加载</button>
+        </div>
+        <div id="layerGrid" hidden></div>
       </dialog>
       <section id="monitor" hidden>
         <div class="intro">

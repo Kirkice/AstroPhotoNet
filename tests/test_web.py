@@ -39,6 +39,18 @@ class DashboardTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.app.start(dict(self.request, options=dict(self.app.options, patch=31)))
 
+    def test_layers_include_mono_and_reject_unknown_inputs(self):
+        for q in (dict(pair='../A', kind='light'), dict(pair='A/RGB', kind='../truth'),
+                  dict(pair='B', kind='truth', layer='missing')):
+            with self.assertRaises(ValueError):
+                self.app.layers(q)
+        q = dict(pair='C/L', kind='light')
+        info, _ = self.app.layers(q)
+        self.assertLess(info['max_error'], 1e-6)
+        raw, _ = self.app.layers(dict(q, layer='reconstruction'))
+        image = cv2.imdecode(np.frombuffer(raw, np.uint8), -1)
+        np.testing.assert_array_equal(image, np.full((32, 32, 3), 64, np.uint8))
+
     def test_history_resume_and_preview(self):
         app = self.app
         for epoch in (1, 2):

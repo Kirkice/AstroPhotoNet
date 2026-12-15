@@ -46,12 +46,12 @@ function error(message = '') {
   $('error').textContent = message;
   $('error').hidden = !message;
 }
-async function api(path, body) {
+async function api(path, body, signal) {
   const response = await fetch(
     '/api/' + path,
     body
       ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }
-      : {},
+      : { signal },
   );
   const data = await response.json();
   if (!response.ok) throw new Error(data.error);
@@ -92,6 +92,74 @@ const targets = {
 };
 $('manage').onclick = () => $('library').showModal();
 $('confirmPairs').onclick = $('library').querySelector('.close').onclick = () => $('library').close();
+
+const layerGroups = [
+  [['stars', '星点'], ['star_mask', '星点蒙版']],
+  [['nebula', '星云候选'], ['nebula_mask', '星云候选蒙版']],
+  [['sky', '天空背景'], ['sky_mask', '天空背景蒙版']],
+  [['source', '原图'], ['reconstruction', '重建图'], ['error', '绝对误差 × 10⁶']],
+];
+const layerPanel = $('layerPanel');
+let layerRequest;
+
+async function loadLayers() {
+  layerRequest?.abort();
+  layerRequest = new AbortController();
+  const { signal } = layerRequest;
+  const pair = $('layerPair').value,
+    kind = $('layerKind').value,
+    grid = $('layerGrid');
+  grid.hidden = $('layerStats').hidden = $('retryLayers').hidden = true;
+  grid.replaceChildren();
+  $('layerState').hidden = false;
+  $('layerNotice').textContent = `正在分解 ${pair} · ${kind}…`;
+  try {
+    const data = await api('layers?' + new URLSearchParams({ pair, kind }), null, signal);
+    if (signal.aborted) return;
+    const pending = [];
+    for (const group of layerGroups) {
+      const column = el('div');
+      for (const [key, caption] of group) {
+        const url = data.images[key];
+        const button = el('button', null, 'layerCard');
+        button.setAttribute('aria-label', '放大查看' + caption);
+        const label = el('span', caption, 'row');
+        label.insertAdjacentHTML('beforeend', '<svg aria-hidden="true"><use href="#expand"/></svg>');
+        const img = el('img');
+        img.alt = caption;
+        img.src = url;
+        pending.push(img.decode());
+        button.append(label, img);
+        button.onclick = () => photos(`${pair} · ${kind}`, [{ url, caption }]);
+        column.append(button);
+      }
+      grid.append(column);
+    }
+    await Promise.all(pending);
+    if (signal.aborted) return;
+    const format = (value) => value === 0 ? '0' : value.toExponential(2);
+    $('layerSize').textContent = `预览 ${data.width} × ${data.height}`;
+    $('layerMax').textContent = format(data.max_error);
+    $('layerMean').textContent = format(data.mean_error);
+    $('layerState').hidden = true;
+    grid.hidden = $('layerStats').hidden = false;
+  } catch (e) {
+    if (signal.aborted) return;
+    grid.replaceChildren();
+    $('layerNotice').textContent = '图层加载失败：' + (e.name === 'EncodingError' ? '无法读取预览图' : e.message);
+    $('retryLayers').hidden = false;
+  }
+}
+$('openLayers').onclick = () => {
+  layerPanel.showModal();
+  loadLayers();
+};
+$('layerPair').onchange = $('layerKind').onchange = $('retryLayers').onclick = loadLayers;
+layerPanel.querySelector('.close').onclick = () => layerPanel.close();
+layerPanel.onclose = () => {
+  layerRequest.abort();
+  $('layerGrid').replaceChildren();
+};
 
 function gallery() {
   const cards = [], tiles = [];
@@ -762,6 +830,8 @@ api('catalog')
   .then((data) => {
     catalog = data;
     $('machine').textContent = '本机 · ' + catalog.device.toUpperCase();
+    for (const pair of catalog.pairs) $('layerPair').add(new Option(pair.id, pair.id));
+    $('openLayers').disabled = !catalog.pairs.length;
     inputs();
     reset();
     initGraph();

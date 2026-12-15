@@ -579,6 +579,21 @@ select {
 .wide svg {
   width: 16px;
 }
+.dataActions {
+  gap: 6px;
+  flex-wrap: nowrap;
+}
+.dataActions button {
+  width: auto;
+  flex: 1 0 auto;
+  padding-inline: 7px;
+  gap: 5px;
+}
+#openLayers {
+  color: var(--tone);
+  border-color: #455f7d;
+  background: #28394e;
+}
 #miniFrames,
 #frames,
 #photos {
@@ -916,6 +931,119 @@ dialog::backdrop {
 #photos figure:only-child {
   grid-column: 1/-1;
 }
+#layerPanel {
+  --preview-height: clamp(124px, calc(30dvh - 85px), 230px);
+  width: min(94vw, clamp(800px, 112dvh, 1100px));
+}
+.layerToolbar {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto auto;
+  gap: 18px;
+  align-items: center;
+}
+.layerToolbar svg,
+#layerSize {
+  color: var(--tone);
+}
+.layerToolbar label {
+  display: flex;
+  align-items: center;
+  justify-content: end;
+  color: var(--muted);
+  gap: 8px;
+  white-space: nowrap;
+}
+.layerToolbar select {
+  color: #eceef2;
+}
+#layerPair {
+  width: min(260px, 100%);
+  font-family: var(--mono);
+}
+.layerInfo {
+  min-height: 20px;
+  margin: 12px 0;
+  font-size: 12px;
+  color: var(--muted);
+  flex-wrap: wrap;
+}
+#layerStats b {
+  font: 12px var(--mono);
+  color: #eceef2;
+}
+#layerState {
+  min-height: min(58dvh, 3 * var(--preview-height));
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  text-align: center;
+  gap: 16px;
+  overflow-wrap: anywhere;
+}
+#layerState:has(button[hidden])::before {
+  content: '';
+  width: 25px;
+  height: 25px;
+  border-radius: 50%;
+  border: 2px solid var(--line);
+  border-top-color: var(--tone);
+  animation: layerSpin 0.8s linear infinite;
+}
+@keyframes layerSpin {
+  to { transform: rotate(1turn); }
+}
+#layerState:has(button:not([hidden])) p {
+  color: #ff9ea2;
+}
+#layerGrid,
+#layerGrid > div {
+  display: grid;
+  gap: 10px;
+}
+#layerGrid,
+#layerGrid > :last-child {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+#layerGrid > :last-child {
+  grid-column: 1/-1;
+}
+#layerGrid > :first-child {
+  --tone: #f0ba73;
+}
+#layerGrid > :nth-child(2) {
+  --tone: #b8a0ff;
+}
+#layerGrid > :last-child {
+  --tone: var(--accent);
+}
+.layerCard {
+  background: #101113;
+  overflow: hidden;
+  cursor: zoom-in;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+.layerCard:not(:disabled):hover {
+  filter: none;
+  border-color: var(--tone);
+}
+.layerCard .row {
+  background: #2b2c31;
+  height: 32px;
+  padding: 0 11px;
+  font-size: 12px;
+  color: var(--tone);
+}
+.layerCard svg {
+  width: 14px;
+  color: var(--muted);
+}
+.layerCard img {
+  display: block;
+  width: 100%;
+  height: var(--preview-height);
+  object-fit: contain;
+}
 @media (max-width: 1000px) {
   #gallery {
     grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -938,6 +1066,35 @@ dialog::backdrop {
   }
 }
 @media (max-width: 760px) {
+  .layerToolbar {
+    position: sticky;
+    top: -14px;
+    margin-top: -14px;
+    padding: 10px 0;
+    z-index: 1;
+    background: #202125;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 8px;
+  }
+  .layerToolbar .close {
+    grid-area: 1 / 2;
+    justify-self: end;
+  }
+  .layerToolbar label {
+    gap: 5px;
+  }
+  #layerPair {
+    width: 100%;
+  }
+  .layerInfo {
+    margin-top: 0;
+  }
+  #layerStats {
+    justify-content: space-between;
+  }
+  #layerSize {
+    width: 100%;
+  }
   header {
     height: 52px;
     gap: 10px;
@@ -1096,6 +1253,31 @@ dialog::backdrop {
   }
   .filters button {
     padding: 6px 12px;
+  }
+}
+@media (max-width: 580px) {
+  #layerGrid {
+    grid-template-columns: 1fr;
+  }
+  #layerGrid > div,
+  #layerGrid > :last-child {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 6px;
+  }
+  #layerGrid > :last-child > :last-child {
+    grid-column: 1/-1;
+  }
+  .layerCard img {
+    height: 32vw;
+  }
+  .layerCard .row {
+    padding: 0 7px;
+    gap: 2px;
+  }
+  .layerToolbar label {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    font-size: 12px;
   }
 }
 @media (max-width: 410px) {

@@ -13,11 +13,12 @@ import time
 from functools import lru_cache
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, urlencode, urlsplit
 
 import cv2
 import torch
 
+from .layers import analyze, png_bytes
 from .png_data import png_field
 from .train_config import _PNG_OPTIONS, resolve_training_args
 from .training import get_device
@@ -25,6 +26,7 @@ from .training import get_device
 STATIC = Path(__file__).with_name('static')
 NAME = re.compile(r'[\w][\w.-]{0,79}')
 DECODE = threading.Semaphore(2)
+LAYER_LOCK = threading.Lock()
 
 
 def image_info(path):
@@ -67,6 +69,12 @@ def thumbnail(path, mtime):
         if not ok:
             raise ValueError('图片编码失败')
         return buf.tobytes()
+
+
+@lru_cache(maxsize=3)
+def layer_preview(path, mtime):
+    stats, images = analyze(path, max_side=1200)
+    return stats, {name: png_bytes(image, 8) for name, image in images.items()}
 
 
 def history(path):
@@ -243,14 +251,31 @@ class Dashboard:
             self.process.terminate()
             return dict(name=name)
 
+    def _pair_path(self, q):
+        if q.get('pair') not in self.pairs or q.get('kind') not in ('light', 'truth'):
+            raise ValueError('无效图片')
+        path = (self.root / q['pair'] / (q['kind'] + '.png')).resolve()
+        if not path.is_relative_to(self.root):
+            raise ValueError('无效路径')
+        return path
+
+    def layers(self, q):
+        path = self._pair_path(q)
+        # Serialize cache misses: the nine panels can arrive concurrently.
+        with LAYER_LOCK:
+            stats, images = layer_preview(path, path.stat().st_mtime_ns)
+        if 'layer' in q:
+            if q['layer'] not in images:
+                raise ValueError('无效图层')
+            return images[q['layer']], 'image/png'
+        query = urlencode({'pair': q['pair'], 'kind': q['kind']})
+        urls = {name: f'/api/layers?{query}&layer={name}' for name in images}
+        return dict(stats, images=urls), 'application/json'
+
     def image(self, q):
         kind = q.get('kind')
         if 'pair' in q:
-            if q['pair'] not in self.pairs or kind not in ('light', 'truth'):
-                raise ValueError('无效图片')
-            path = self.root / q['pair'] / (kind + '.png')
-            if not path.resolve().is_relative_to(self.root):
-                raise ValueError('无效路径')
+            path = self._pair_path(q)
             return thumbnail(path, path.stat().st_mtime_ns), 'image/jpeg'
         folder = self._run(q.get('name'))
         if kind not in ('light', 'truth', 'prediction', 'residual'):
@@ -295,6 +320,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, app.catalog())
         elif url.path == '/api/state':
             return self._send(200, app.state(q.get('name')))
+        elif url.path == '/api/layers':
+            return self._send(200, *app.layers(q))
         elif url.path == '/api/image':
             return self._send(200, *app.image(q))
         elif url.path in ('/', '/app.js', '/style.css'):

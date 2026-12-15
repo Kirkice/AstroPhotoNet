@@ -15,6 +15,12 @@ from .train_config import add_training_arguments, resolve_training_args
 from .training import get_device, train
 
 
+def _decompose(args) -> None:
+    from .layers import export_layers
+
+    print(json.dumps(export_layers(args.source, args.output)))
+
+
 def _stack(args) -> None:
     if args.output.exists():
         raise FileExistsError(args.output)
@@ -146,6 +152,11 @@ def main() -> None:
     export.add_argument("--output", type=Path, required=True)
     _tile_flags(export)
     export.set_defaults(run_command=_export)
+
+    layers = cmds.add_parser("decompose", help="extract star, diffuse and sky layers and soft masks")
+    layers.add_argument("--source", type=Path, required=True, help="RGB or grayscale PNG")
+    layers.add_argument("--output", type=Path, required=True, help="new directory for 16-bit PNGs")
+    layers.set_defaults(run_command=_decompose)
 
     web = cmds.add_parser("web", help="local PNG training dashboard")
     web.add_argument("--config", type=Path, default=Path("configs/denoise.toml"))
