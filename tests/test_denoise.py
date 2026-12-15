@@ -7,9 +7,11 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from sirlimax.denoise import _components, load_denoiser, train_png
+from sirlimax.denoise import _components, _expert_loss, load_denoiser, train_png
 from sirlimax.images import read_finished, write_finished
+from sirlimax.masks import EXPERTS, MASK_VERSION
 from sirlimax.model import DENOISER, ResidualUNet, predict_tiled, read_checkpoint
+from sirlimax.png_data import PngPair
 from sirlimax.train_config import add_training_arguments, resolve_training_args
 
 
@@ -27,6 +29,48 @@ class DenoiseTests(unittest.TestCase):
         self.assertGreater(color.item(), 0)
         self.assertGreater(star.item(), 0)
         self.assertEqual(_components(diff, torch.zeros_like(target))[2].item(), 0)
+
+    def test_empty_masks_protect_rgb_instead_of_learning_the_reference(self):
+        source = torch.zeros(1, 4, 16, 16)
+        for task in EXPERTS:
+            with self.subTest(task=task):
+                args = argparse.Namespace(task=task, chroma_weight=1, star_weight=0.2)
+                raw = torch.full((1, 3, 16, 16), 0.1, requires_grad=True)
+                terms = _expert_loss(raw, source, torch.ones_like(raw), args)
+                self.assertAlmostEqual(terms['loss'].item(), 0.1)
+                terms['loss'].mean().backward()
+                self.assertTrue(torch.all(raw.grad > 0))
+
+    def test_star_centroid_distinguishes_displacement_from_dimming(self):
+        target = torch.zeros(1, 3, 16, 16)
+        target[:, :, 8, 8] = 0.8
+        source = torch.cat((target, torch.ones_like(target[:, :1])), dim=1)
+        args = argparse.Namespace(task='stars', chroma_weight=1, star_weight=0.2)
+        shifted = _expert_loss(target.roll(1, dims=3), source, target, args)
+        dimmed = _expert_loss(target * 0.5, source, target, args)
+        self.assertAlmostEqual(shifted['flux'].item(), 0, places=6)
+        self.assertAlmostEqual(shifted['centroid'].item(), 1, places=6)
+        self.assertGreater(dimmed['flux'].item(), 0)
+        self.assertAlmostEqual(dimmed['centroid'].item(), 0, places=6)
+
+    def test_sky_bias_and_nebula_detail_ignore_pixels_outside_the_layer(self):
+        source = torch.zeros(1, 4, 16, 16)
+        source[:, 3, :, :8] = 1
+        target = torch.zeros_like(source[:, :3])
+        target[:, :, :, 8:] = 1
+        args = argparse.Namespace(task='sky', chroma_weight=1, star_weight=0.2)
+        raw = source[:, :3].clone()
+        self.assertEqual(_expert_loss(raw, source, target, args)['loss'].item(), 0)
+        raw[:, 0, :, :8] = 0.2
+        flat = _expert_loss(raw, source, target, args)
+        self.assertGreater(flat['background'].item(), 0)
+        self.assertEqual(flat['gradient'].item(), 0)
+        self.assertAlmostEqual(flat['structure'].item(), 0, places=6)
+        args.task = 'nebula'
+        raw[:, 0, ::2, :8] = 0
+        textured = _expert_loss(raw, source, target, args)
+        self.assertGreater(textured['gradient'].item(), 0)
+        self.assertGreater(textured['structure'].item(), 0)
 
     def test_zero_initialized_denoiser_keeps_odd_sized_rgb_images(self):
         model = ResidualUNet(2, DENOISER)
@@ -78,6 +122,50 @@ class DenoiseTests(unittest.TestCase):
             pred = model(torch.from_numpy(source.transpose(2, 0, 1)[None])).detach()[0].permute(1, 2, 0).numpy()
             np.testing.assert_allclose(read_finished(frame / 'prediction.png'), pred, atol=1/65535)
             np.testing.assert_allclose(read_finished(frame / 'residual.png'), np.clip(0.5+4*(pred-source), 0, 1), atol=2/65535)
+
+    def test_expert_resume_and_single_mask_rgb_preview(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            # Every possible training crop contains both the core and soft wings.
+            y, x = np.mgrid[:24, :24]
+            profile = np.exp(-((x - 12)**2 + (y - 12)**2) / 8)
+            light = (0.15 + profile[..., None] * [0.65, 0.4, 0.22]).astype(np.float32)
+            for field in ['M20/RGB', 'M78/RGB']:
+                write_finished(root / field / 'light.png', light)
+                write_finished(root / field / 'truth.png', light * 0.8)
+            flags = ['--val', str(root / 'M78/RGB'), '--lr', '0.01']
+            run = root / 'expert'
+            path = run / 'last.pt'
+            train_png(self._args(root, 'expert', *flags, '--task', 'stars'))
+            with self.assertRaisesRegex(ValueError, 'task'):
+                train_png(self._args(root, 'expert', *flags, '--task', 'sky', '--resume', str(path)))
+            device = torch.device('cpu')
+            with self.assertRaisesRegex(ValueError, 'task'):
+                load_denoiser(path, device)
+            train_png(self._args(root, 'expert', *flags, '--task', 'stars', '--resume', str(path)))
+            state = torch.load(path, weights_only=True)
+            self.assertEqual(state['task'], 'stars')
+            self.assertEqual(state['mask_version'], MASK_VERSION)
+            self.assertEqual([r['epoch'] for r in state['history']], [1, 2])
+            model = load_denoiser(path, device, task='stars')
+            source, target, _ = PngPair(root / 'M78/RGB', 16, False, task='stars').crop(0, 16, None)
+            rgb, mask = source[:3], source[3:]
+            with torch.no_grad():
+                raw = model(source[None])[0]
+            pred = rgb + mask * (raw - rgb)
+            self.assertGreater(((1 - mask) * (pred - rgb)).abs().max().item(), 1/65535)
+            self.assertAlmostEqual(state['metrics']['val_mae'], (pred - target).abs().mean().item())
+            self.assertAlmostEqual(state['metrics']['baseline_val_mae'], (rgb - target).abs().mean().item())
+            frame = run / 'previews/0002'
+            for name, tensor in [('light', rgb), ('truth', target), ('prediction', pred)]:
+                np.testing.assert_allclose(read_finished(frame / f'{name}.png'),
+                                           tensor.permute(1, 2, 0).numpy(), atol=1/65535)
+            state['mask_version'] = 'incompatible'
+            torch.save(state, path)
+            with self.assertRaisesRegex(ValueError, 'mask version'):
+                load_denoiser(path, device, task='stars')
+            with self.assertRaisesRegex(ValueError, 'mask version'):
+                train_png(self._args(root, 'expert', *flags, '--task', 'stars', '--resume', str(path)))
 
     def test_flat_validation_early_stops_without_replacing_first_best(self):
         with tempfile.TemporaryDirectory() as tmp:

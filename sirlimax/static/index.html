@@ -56,6 +56,9 @@
         <button id="monitorTab">
           <svg><use href="#chart" /></svg>训练监控<i id="live"></i>
         </button>
+        <button id="openFusion" aria-haspopup="dialog" disabled>
+          <svg><use href="#layers" /></svg>图层融合
+        </button>
       </nav>
       <span class="device"><i></i><span id="machine">连接中</span></span>
       <button id="start" class="primary" type="submit" form="form" disabled>开始训练</button>
@@ -112,12 +115,13 @@
                 <svg><use href="#chip" /></svg>模型与损失 <small>03</small>
               </h2>
               <div class="ports">
-                <span></span><span>模型<i id="modelOut"></i></span>
+                <span>Residual U-Net</span><span>模型<i id="modelOut"></i></span>
               </div>
               <div class="body">
-                <div class="fixed">架构 <b>Residual U-Net</b></div>
+                <label>任务<select name="task" aria-label="训练任务" aria-describedby="taskHint"></select></label>
+                <p id="taskHint" role="status"></p>
                 <div id="modelFields"></div>
-                <div class="fixed">输入 / 输出 <b>RGB → RGB</b></div>
+                <div class="fixed">输入 / 输出 <b id="modelIO"></b></div>
               </div>
             </article>
             <article class="node green" id="trainerNode" data-x="668" data-y="84">
@@ -225,6 +229,26 @@
           <button class="secondary" id="retryLayers" hidden>重新加载</button>
         </div>
         <div id="layerGrid" hidden></div>
+      </dialog>
+      <dialog id="fusionPanel" class="aqua" aria-labelledby="fusionTitle" aria-describedby="fusionHelp">
+        <div class="layerToolbar">
+          <h2 id="fusionTitle"><svg><use href="#layers" /></svg>图层融合</h2>
+          <label>输入图像对<select id="fusionPair" autofocus></select></label>
+          <button class="close" aria-label="关闭图层融合">×</button>
+        </div>
+        <p id="fusionHelp">
+          从 light.png 生成软蒙版。请选择与输入同为 RGB 或同为 SHO 的实验，使用各自的 best.pt。强度为零时保留原图。
+        </p>
+        <div id="fusionExperts" hidden></div>
+        <div class="row fusionActions">
+          <p id="fusionState" role="status"></p>
+          <div class="controls">
+            <button class="secondary" id="retryExperts" hidden>重新加载模型</button>
+            <a class="secondary" id="fusionDownload" download hidden>下载 16 位 PNG</a>
+            <button class="primary" id="runFusion" disabled>运行融合</button>
+          </div>
+        </div>
+        <div id="fusionGrid" hidden></div>
       </dialog>
       <section id="monitor" hidden>
         <div class="intro">

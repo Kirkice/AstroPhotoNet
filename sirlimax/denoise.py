@@ -3,6 +3,7 @@ import os
 import shutil
 import sys
 import time
+from functools import lru_cache
 from pathlib import Path
 
 import torch
@@ -11,22 +12,38 @@ from torch.utils.data import DataLoader
 
 from .data import Patches
 from .images import LUMA
-from .model import DENOISER, PNG_PREPROCESSING, ResidualUNet
+from .masks import EXPERTS, MASK_VERSION
+from .model import DENOISER, EXPERT, PNG_PREPROCESSING, ResidualUNet
 from .png_data import PngPair, png_field
 from .progress import save_progress
 from .training import _save_checkpoint, get_device
 
 
-def _checkpoint(path: Path) -> dict:
+def _architecture(task: str) -> str:
+    if task == "full":
+        return DENOISER
+    if task not in EXPERTS:
+        raise ValueError(f"unknown train-png task: {task}")
+    return EXPERT
+
+
+def _checkpoint(path: Path, task: str) -> dict:
+    architecture = _architecture(task)
     state = torch.load(path, map_location="cpu", weights_only=True)
-    if state.get("architecture") != DENOISER or state.get("preprocessing") != PNG_PREPROCESSING:
-        raise ValueError("expected a train-png RGB denoising checkpoint, not a FITS model")
+    saved_task = state.get("task", "full")
+    if saved_task != task:
+        raise ValueError(f"checkpoint task is {saved_task}, expected {task}")
+    if state.get("architecture") != architecture or state.get("preprocessing") != PNG_PREPROCESSING:
+        raise ValueError(f"expected a train-png {task} checkpoint with matching architecture and preprocessing")
+    if task != "full" and state.get("mask_version") != MASK_VERSION:
+        raise ValueError("checkpoint mask version does not match this runtime")
     return state
 
 
-def load_denoiser(path: Path, device: torch.device) -> ResidualUNet:
-    state = _checkpoint(path)
-    model = ResidualUNet(state["width"], DENOISER)
+def load_denoiser(path: Path, device: torch.device, task: str = "full") -> ResidualUNet:
+    """Return the raw RGB predictor. Expert residuals still need their fusion mask."""
+    state = _checkpoint(path, task)
+    model = ResidualUNet(state["width"], state["architecture"])
     model.load_state_dict(state["weights"])
     return model.to(device).eval()
 
@@ -39,23 +56,116 @@ def _contrast(y):
     return y - F.avg_pool2d(y, 7, stride=1, padding=3, count_include_pad=False)
 
 
+def _reference_peaks(target):
+    # Reference peaks, not hot pixels in the noisy input, define the star cores.
+    reference = _luma(target)
+    contrast = _contrast(reference)
+    peaks = (reference == F.max_pool2d(reference, 3, 1, 1)) & (contrast > 0.04)
+    return peaks.to(target.dtype), contrast
+
+
 def _components(diff, target):
     """Luma, blue/red chroma and reference-star contrast errors per crop."""
     y = _luma(diff)
     dims = (1, 2, 3)
     chroma = (diff[:, ::2] - y).abs().mean(dims)
-    # Reference peaks, not hot pixels in the noisy input, define the star cores.
-    reference = _luma(target)
-    peaks = (reference == F.max_pool2d(reference, 3, 1, 1)) & (_contrast(reference) > 0.04)
-    mask = F.max_pool2d(peaks.to(diff.dtype), 3, 1, 1)
+    peaks, _ = _reference_peaks(target)
+    mask = F.max_pool2d(peaks, 3, 1, 1)
     stars = (_contrast(y).abs() * mask).sum(dims) / mask.sum(dims).clamp_min(1)
     return y.abs().mean(dims), chroma, stars
+
+
+# Relative priorities for luminance, chroma, multiscale structure and edges.
+_PRIORITIES = {
+    "sky": (1.0, 1.5, 0.1, 0.05),
+    "nebula": (1.0, 1.0, 0.75, 0.5),
+    "stars": (0.75, 1.5, 0.4, 0.25),
+}
+_DIMS = (1, 2, 3)
+
+
+@lru_cache
+def _aperture(device):
+    # Zeroth and first moments about each pixel in a 5x5 aperture.
+    axis = torch.arange(-2, 3, dtype=torch.float32, device=device)
+    x, y = torch.meshgrid(axis, axis, indexing="xy")
+    return torch.stack((torch.ones_like(x), x, y))[:, None]
+
+
+def _photometry(y, contrast, mask, peaks):
+    def moments(excess):
+        sums = F.conv2d(excess.relu() * mask, _aperture(y.device), padding=2)
+        flux = sums[:, :1]
+        # Limit the sensitivity of the centroid when a star disappears.
+        return flux, sums[:, 1:] / flux.clamp_min(0.04)
+
+    # Subtract the same local reference background from prediction and truth.
+    predicted, center = moments(contrast + y)
+    reference, origin = moments(contrast)
+    cores = peaks * mask
+    count = cores.sum(_DIMS).clamp_min(1)
+    flux = ((predicted - reference).abs() * cores).sum(_DIMS) / count
+    centroid = ((center - origin).abs() * cores).sum(_DIMS) / count
+    return flux, centroid
+
+
+def _expert_loss(raw, source, target, args):
+    """Supervise the raw correction where applicable; discourage edits elsewhere."""
+    rgb, mask = source[:, :3], source[:, 3:]
+    mass = mask.sum(_DIMS).clamp_min(1)
+    diff = raw - target
+    y = _luma(diff)
+    color = diff[:, ::2] - y
+    luma = (y.abs() * mask).sum(_DIMS) / mass
+    chroma = (color.abs() * mask).sum(_DIMS) / (2 * mass)
+    protect = ((raw - rgb).abs() * (1 - mask)).mean(_DIMS)
+
+    # Compare local contrast using only samples in the same layer, including
+    # at mask boundaries. A flat offset has no structure or edge cost.
+    weighted = y * mask
+
+    def detail(size):
+        local = F.avg_pool2d(weighted, size, 1, size // 2)
+        support = F.avg_pool2d(mask, size, 1, size // 2)
+        return (y - local / support.clamp_min(1e-6)).abs()
+
+    broad = detail(7)
+    structure = ((detail(3) + broad) * mask).sum(_DIMS) / (2 * mass)
+    dx = y.diff(dim=3).abs() * torch.minimum(mask[..., 1:], mask[..., :-1])
+    dy = y.diff(dim=2).abs() * torch.minimum(mask[:, :, 1:], mask[:, :, :-1])
+    gradient = (dx.sum(_DIMS) + dy.sum(_DIMS)) / (2 * mass)
+    peaks, contrast = _reference_peaks(target)
+    cores = mask * F.max_pool2d(peaks, 3, 1, 1)
+    star = (broad * cores).sum(_DIMS) / cores.sum(_DIMS).clamp_min(1)
+
+    wy, wc, ws, wg = _PRIORITIES[args.task]
+    loss = (wy * luma + wc * args.chroma_weight * chroma + ws * structure +
+            wg * gradient + args.star_weight * star + protect)
+    terms = dict(luma=luma, chroma=chroma, structure=structure, gradient=gradient,
+                 star=star, protect=protect, coverage=mask.mean(_DIMS))
+    if args.task == "sky":
+        # Penalize coherent color casts in 8x8 blocks, not the actual sky color.
+        bias = F.avg_pool2d(color * mask, 8)
+        background = bias.abs().sum(_DIMS) * (8 * 8) / (2 * mass)
+        terms["background"] = background
+        loss = loss + args.chroma_weight * background
+    elif args.task == "stars":
+        flux, centroid = _photometry(y, contrast, mask, peaks)
+        terms.update(flux=flux, centroid=centroid)
+        loss = loss + 0.2 * flux + 0.1 * centroid
+    terms["loss"] = loss
+    return terms
 
 
 def _epoch(model, loader, device, args, epoch, optimizer=None):
     training = optimizer is not None
     model.train(training)
-    totals = torch.zeros(6, device=device)
+    expert = args.task != "full"
+    bf16 = False
+    if training and expert and device.type == "cuda":
+        with torch.cuda.device(device):
+            bf16 = torch.cuda.is_bf16_supported(including_emulation=False)
+    totals = None
     preview = None
     with torch.set_grad_enabled(training):
         report = os.environ.get("SIRLIMAX_PROGRESS") == "1"
@@ -64,21 +174,39 @@ def _epoch(model, loader, device, args, epoch, optimizer=None):
             source, target = source.to(device), target.to(device)
             if training:
                 optimizer.zero_grad(set_to_none=True)
-            prediction = model(source)
-            diff = prediction - target
-            y, color, stars = _components(diff, target)
-            loss = y + args.chroma_weight * color + args.star_weight * stars
+            if bf16:
+                with torch.autocast("cuda", dtype=torch.bfloat16):
+                    prediction = model(source)
+                prediction = prediction.float()
+            else:
+                prediction = model(source)
+            if expert:
+                terms = _expert_loss(prediction, source, target, args)
+                loss = terms["loss"]
+            else:
+                diff = prediction - target
+                y, color, stars = _components(diff, target)
+                loss = y + args.chroma_weight * color + args.star_weight * stars
+                terms = dict(loss=loss, luma=y, chroma=color, star=stars)
             if training:
                 loss.mean().backward()
                 optimizer.step()
             with torch.no_grad():
-                stats = [v.sum() for v in (loss, y, color, stars)]
-                stats.append(diff.abs().mean() * len(source))
+                rgb = source[:, :3]
+                if expert:
+                    # Report the same single-expert result as fusion at strength 1.
+                    prediction = rgb + source[:, 3:] * (prediction - rgb)
+                    diff = prediction - target
+                terms["mae"] = diff.abs().mean() * len(source)
                 if not training:
-                    stats.append((source - target).abs().mean() * len(source))
+                    terms["baseline"] = (rgb - target).abs().mean() * len(source)
                     if preview is None:
-                        preview = source[0], prediction[0], target[0]
-                totals[:len(stats)] += torch.stack(stats)
+                        preview = rgb[0], prediction[0], target[0]
+                stats = torch.stack([v.sum() for v in terms.values()])
+                if totals is None:
+                    totals = stats
+                else:
+                    totals += stats
                 if report and (step == len(loader) or time.monotonic() - last_update >= 1):
                     phase = "train" if training else "val"
                     print(f"progress {epoch} {phase} {step} {len(loader)} {loss.mean().item():.7g}",
@@ -86,9 +214,9 @@ def _epoch(model, loader, device, args, epoch, optimizer=None):
                     last_update = time.monotonic()
     prefix = "train" if training else "val"
     values = (totals / len(loader.dataset)).tolist()
-    record = dict(zip((f"{prefix}_{key}" for key in ("loss", "luma", "chroma", "star", "mae")), values))
+    record = dict(zip((f"{prefix}_{key}" for key in terms), values))
     if not training:
-        record["baseline_val_mae"] = values[-1]
+        record["baseline_val_mae"] = record.pop("val_baseline")
     return record, preview
 
 
@@ -100,7 +228,8 @@ def train_png(args) -> None:
     overlap = set(train_fields) & set(val_fields)
     if overlap:
         raise ValueError(f"sky-field leakage between train and validation: {', '.join(sorted(overlap))}")
-    previous = _checkpoint(args.resume) if args.resume else None
+    architecture = _architecture(args.task)
+    previous = _checkpoint(args.resume, args.task) if args.resume else None
     width = previous["width"] if args.width is None else args.width
     if width < 1:
         raise ValueError("width must be positive")
@@ -115,14 +244,14 @@ def train_png(args) -> None:
     if args.run.exists() and not same_run:
         raise ValueError("choose a new run directory or resume its last.pt")
     device = get_device(args.device)
-    print(f"PNG training on {device}: train={train_fields}, validation={val_fields}", file=sys.stderr, flush=True)
-    fit = [PngPair(p, args.patch, True) for p in args.train]
-    holdout = [PngPair(p, args.patch, False) for p in args.val]
+    print(f"PNG {args.task} training on {device}: train={train_fields}, validation={val_fields}", file=sys.stderr, flush=True)
+    fit = [PngPair(p, args.patch, True, task=args.task) for p in args.train]
+    holdout = [PngPair(p, args.patch, False, task=args.task) for p in args.val]
     crops = Patches(fit, args.patch, args.steps * args.batch, args.seed, True)
     training = DataLoader(crops, batch_size=args.batch)
     validation = DataLoader(Patches(holdout, args.patch, args.val_patches, args.seed, False), batch_size=args.batch)
     torch.manual_seed(args.seed)
-    model = ResidualUNet(width, DENOISER).to(device)
+    model = ResidualUNet(width, architecture).to(device)
     optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr)
     history = []
     if previous:
@@ -136,7 +265,7 @@ def train_png(args) -> None:
     best = min(history, key=lambda r: r["val_loss"], default=None)
     if best:
         best_path = args.resume if best == history[-1] else args.resume.parent / "best.pt"
-        if best_path != args.resume and _checkpoint(best_path)["metrics"] != best:
+        if best_path != args.resume and _checkpoint(best_path, args.task)["metrics"] != best:
             raise ValueError("best.pt does not match the validation history in the resume checkpoint")
     args.run.mkdir(parents=True, exist_ok=same_run)
     if best and best_path.resolve() != (args.run / "best.pt").resolve():
@@ -153,9 +282,11 @@ def train_png(args) -> None:
             record = dict(epoch=epoch, lr=optimizer.param_groups[0]["lr"], **train_stats, **val_stats)
             msg = json.dumps(record, allow_nan=False)
             history.append(record)
-            checkpoint = dict(architecture=DENOISER, preprocessing=PNG_PREPROCESSING, settings=settings,
+            checkpoint = dict(architecture=architecture, preprocessing=PNG_PREPROCESSING, settings=settings,
                               width=width, epoch=epoch, weights=model.state_dict(), optimizer=optimizer.state_dict(),
                               history=history, metrics=record)
+            if args.task != "full":
+                checkpoint.update(task=args.task, mask_version=MASK_VERSION)
             save_progress(args.run, history, *preview)
             _save_checkpoint(args.run / "last.pt", checkpoint)
             if best is None or record["val_loss"] < best["val_loss"]:

@@ -227,6 +227,15 @@ nav .selected {
 .foot .running i {
   background: var(--accent);
 }
+#runName {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+#brief,
+#guide {
+  flex: none;
+}
 #brief {
   color: #9cabbc;
 }
@@ -470,6 +479,17 @@ select {
 .node select {
   font: 13px inherit;
   background: #18191c;
+}
+#modelNode select {
+  width: 86%;
+  font: inherit;
+  color: var(--tone);
+}
+#taskHint {
+  margin: 0 0 10px;
+  padding-inline: 4px;
+  color: #c2c5ce;
+  font-size: 12px;
 }
 .node .exp {
   display: block;
@@ -956,7 +976,8 @@ dialog::backdrop {
 .layerToolbar select {
   color: #eceef2;
 }
-#layerPair {
+#layerPair,
+#fusionPair {
   width: min(260px, 100%);
   font-family: var(--mono);
 }
@@ -1044,6 +1065,105 @@ dialog::backdrop {
   height: var(--preview-height);
   object-fit: contain;
 }
+#fusionPanel {
+  --preview-height: clamp(200px, calc(88dvh - 325px), 450px);
+  width: min(1000px, 94vw);
+}
+#fusionPanel .layerToolbar {
+  grid-template-columns: auto minmax(0, 1fr) auto;
+}
+#fusionPanel .close {
+  width: 32px;
+}
+#fusionHelp {
+  margin: 12px 0;
+}
+#fusionExperts,
+#fusionGrid {
+  display: grid;
+  gap: 12px;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+#fusionExperts fieldset {
+  min-width: 0;
+  margin: 0;
+  padding: 10px 14px;
+  border: 1px solid #414349;
+  border-radius: 9px;
+  background: #27282d;
+}
+#fusionExperts legend {
+  color: var(--tone);
+  font-weight: 600;
+  padding: 0 5px;
+}
+#fusionExperts select {
+  display: block;
+  width: 100%;
+  font: 13px var(--mono);
+  text-overflow: ellipsis;
+}
+#fusionExperts :disabled {
+  color: var(--muted);
+  cursor: not-allowed;
+}
+#fusionExperts .row {
+  margin-top: 8px;
+  flex-wrap: nowrap;
+  font-size: 12px;
+  color: var(--muted);
+}
+#fusionExperts input {
+  flex: 1;
+  padding: 0;
+  margin: 0;
+  height: 28px;
+  accent-color: var(--tone);
+}
+#fusionExperts input:enabled {
+  cursor: pointer;
+}
+#fusionExperts output {
+  min-width: 4ch;
+  text-align: right;
+  color: var(--tone);
+  font: 13px var(--mono);
+}
+.fusionActions {
+  margin-top: 16px;
+  flex-wrap: wrap;
+}
+.fusionActions .controls {
+  margin-left: auto;
+  justify-content: flex-end;
+}
+#fusionState {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+#fusionState.failed {
+  color: #ff9ea2;
+}
+#fusionDownload {
+  text-decoration: none;
+  color: var(--tone);
+}
+#fusionDownload:hover {
+  background: #414349;
+}
+#fusionGrid {
+  margin-top: 14px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+@media (min-width: 761px) and (max-width: 900px) {
+  header {
+    gap: 12px;
+    padding: 0 14px;
+  }
+  nav button {
+    padding: 0 9px;
+  }
+}
 @media (max-width: 1000px) {
   #gallery {
     grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -1079,6 +1199,28 @@ dialog::backdrop {
   .layerToolbar .close {
     grid-area: 1 / 2;
     justify-self: end;
+  }
+  #fusionPanel .layerToolbar {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  #fusionPanel .layerToolbar label {
+    grid-column: 1/-1;
+  }
+  #fusionPair {
+    width: 100%;
+  }
+  #fusionHelp {
+    margin-top: 0;
+  }
+  #fusionExperts {
+    grid-template-columns: 1fr;
+    gap: 8px;
+  }
+  #fusionExperts fieldset {
+    padding-block: 6px;
+  }
+  #fusionExperts .row {
+    margin-top: 3px;
   }
   .layerToolbar label {
     gap: 5px;
@@ -1256,6 +1398,20 @@ dialog::backdrop {
   }
 }
 @media (max-width: 580px) {
+  #fusionGrid {
+    grid-template-columns: 1fr;
+  }
+  #fusionGrid img {
+    height: min(60vw, 35dvh);
+  }
+  .fusionActions .controls {
+    width: 100%;
+  }
+  .fusionActions .controls > * {
+    text-align: center;
+    flex: auto;
+    padding-inline: 8px;
+  }
   #layerGrid {
     grid-template-columns: 1fr;
   }
@@ -1280,7 +1436,7 @@ dialog::backdrop {
     font-size: 12px;
   }
 }
-@media (max-width: 410px) {
+@media (max-width: 440px) {
   .brand {
     font-size: 0;
     gap: 0;
@@ -1288,6 +1444,11 @@ dialog::backdrop {
   .brand svg {
     width: 27px;
   }
+  nav button {
+    padding-inline: 5px;
+  }
+}
+@media (max-width: 410px) {
   #form {
     grid-template-columns: 1fr;
   }

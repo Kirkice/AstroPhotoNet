@@ -1,6 +1,8 @@
+import json
 import tempfile
 import unittest
 from pathlib import Path
+from urllib.parse import parse_qsl, urlsplit
 
 import cv2
 import numpy as np
@@ -71,6 +73,39 @@ class DashboardTests(unittest.TestCase):
             app.start(self.request)
         with self.assertRaises(ValueError):
             app.start(dict(self.request, resume=True, options=dict(app.options, width=4)))
+
+    def test_legacy_history_defaults_to_full_image(self):
+        meta = self.app.directory / 'old.json'
+        options = self.app.options.copy()
+        del options['task']
+        meta.write_text(json.dumps(dict(name='old', started=1, status='done', options=options)))
+        self.assertEqual(self.app.state('old')['job']['options']['task'], 'full')
+
+    def test_expert_run_selection_and_lossless_fusion_download(self):
+        app = self.app
+        self.request['options']['task'] = 'sky'
+        for key in ('A/RGB', 'B'):
+            cv2.imwrite(str(app.root / key / 'truth.png'), np.full((32, 32, 3), 12000, np.uint16))
+        app.start(self.request)
+        if process := app.process:
+            process.wait(timeout=30)
+        state = app.state('first')
+        self.assertEqual(state['job']['status'], 'done', state['logs'])
+        self.assertEqual(app.experts(), {'sky': ['first'], 'stars': [], 'nebula': []})
+        config = dict(pair='B', models={'sky': 'first'}, strengths=dict(sky=1, stars=0, nebula=0))
+        for invalid in ({'sky': '../first'}, {'nebula': 'first'}):
+            with self.assertRaises(ValueError):
+                app.fuse(dict(config, models=invalid))
+        result = app.fuse(config)
+        query = dict(parse_qsl(urlsplit(result['download']).query))
+        png, mime = app.fusion_image(query)
+        self.assertEqual(mime, 'image/png')
+        output = cv2.imdecode(np.frombuffer(png, np.uint8), -1)
+        self.assertEqual(output.dtype, np.uint16)
+        self.assertEqual(output.shape, (32, 32, 3))
+        self.assertLess(output.mean(), 16384)
+        with self.assertRaises(ValueError):
+            app.fusion_image({'id': 'outdated'})
 
     def test_stop_before_checkpoint(self):
         self.app.start(self.request)

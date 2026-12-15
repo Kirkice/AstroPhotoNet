@@ -12,6 +12,38 @@
 
 右侧预览与损失来自已记录的实验，不会因修改参数而改变。每次只运行一个实验。训练监控显示实时步数、每轮损失与 MAE、可切换轮次的验证裁块和日志。关闭浏览器不影响训练；停止任务或用 Ctrl+C 退出服务会丢弃未完成的一轮。已保存 `last.pt` 的网页实验可从历史记录追加轮数。实验参数、状态和日志在输出目录的 `.web/` 中。
 
+## 分层专家训练与融合
+
+在工作台选择训练任务。默认 `full` 仍是三通道整图降噪；已有整图权重和实验可继续使用。另三种任务分别训练独立权重，输入为原始 RGB 加一张软蒙版，不是分解后的图层。一次训练一个任务，使用不同的实验名。先试 `sky` 即可，不必等齐三个模型。
+
+| 任务 | 重点 |
+|---|---|
+| `sky` · SkyClean | 背景亮度与杂色，限制对非背景区域的改动 |
+| `nebula` · NebulaRestore | 弥散区域的多尺度结构、梯度与颜色 |
+| `stars` · StarRestore | 局部星点亮度、中心位置与对比度，不是缩星或反卷积 |
+
+支持原生 BF16 的 CUDA 显卡在专家训练前向计算时自动用混合精度；损失、验证和推理使用 FP32。CPU、MPS 和整图训练保留原精度。`metrics.jsonl` 记录各项损失和蒙版覆盖率，星点亮度和位置约束仅为拉伸图像上的局部估计，不是测光结果。
+
+仅 `light.png` 参与蒙版生成，`truth.png` 用作监督。首次训练会在每组数据下生成 `masks/`，三个任务共享；输入或蒙版版本变化后自动重建。数据目录需可写，缓存不进 Git。裁块、翻转和旋转与图像同步。RGB 与 SHO 分开训练，L 不用于训练。沿用默认的五组 RGB 训练数据和 M78 验证，保留 M45 独立测试。
+
+```bash
+# 可选：预生成或强制刷新指定组的蒙版
+python -m sirlimax masks res/denoise/M16/RGB res/denoise/M78 --refresh
+
+# 每条命令独立运行；按实验选择合适的显存和训练规模
+python -m sirlimax train-png --config configs/denoise.toml --task sky --run runs/sky
+python -m sirlimax train-png --config configs/denoise.toml --task nebula --run runs/nebula --width 32 --lr 0.0001
+python -m sirlimax train-png --config configs/denoise.toml --task stars --run runs/stars --patch 128
+
+# 续训使用同一任务、数据和模型设置
+python -m sirlimax train-png --config configs/denoise.toml --task sky --run runs/sky --resume runs/sky/last.pt --epochs 10
+
+# 可只提供一个模型；强度取 0 到 1，提供权重时默认为 1
+python -m sirlimax fuse --source res/denoise/M45/RGB/light.png --output output/M45-fused.png --sky runs/sky/best.pt --sky-strength 0.85 --nebula runs/nebula/best.pt --nebula-strength 0.7 --stars runs/stars/best.pt --stars-strength 0.25
+```
+
+工作台的融合面板可选择当前实验目录下的专家 `best.pt`，比较输入与结果并下载 16 位 PNG。使用与训练一致的滤镜类型。切换前请下载需要保留的结果，工作台只保存最近一次融合。每个专家读取同一原图，预测的 RGB 修正量按对应蒙版与滑块强度加权后相加，不重复套用蒙版。强度全为零时输出保持原图像素。不同任务的训练损失不可直接比较，评估时请用相同天体、相同裁块与整图基准比较，并检查暗星和微弱星云。
+
 ## 图层分解（无需训练）
 
 在工作台打开「图层分解」，选择天体和 `light.png` 或 `truth.png`。预览先将长边缩至最多 1200 像素再分解，支持灰度、RGB 和 SHO。分辨率会影响星点尺度，检查细小结构时请导出原尺寸结果：

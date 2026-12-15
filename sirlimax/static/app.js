@@ -14,6 +14,12 @@ const labels = {
   patience: '早停耐心轮数',
   seed: '随机种子',
 };
+const tasks = {
+  full: { label: '整图降噪', hint: '整图重建，兼顾色彩和星点' },
+  sky: { label: 'SkyClean 背景净化', hint: '背景蒙版 · 抑制亮度与彩色噪声', strength: 0.8 },
+  nebula: { label: 'NebulaRestore 星云修复', hint: '星云蒙版 · 保留多尺度结构与细节', strength: 0.6 },
+  stars: { label: 'StarRestore 星点保护', hint: '星点蒙版 · 保护通量、星色与位置', strength: 0.25 },
+};
 const roles = { train: '训练', val: '验证', off: '不使用' };
 const phases = {
   running: '训练中',
@@ -50,7 +56,7 @@ async function api(path, body, signal) {
   const response = await fetch(
     '/api/' + path,
     body
-      ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }
+      ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal }
       : { signal },
   );
   const data = await response.json();
@@ -102,6 +108,20 @@ const layerGroups = [
 const layerPanel = $('layerPanel');
 let layerRequest;
 
+function layerCard(title, url, caption, pending) {
+  const button = el('button', null, 'layerCard');
+  button.setAttribute('aria-label', '放大查看' + caption);
+  const label = el('span', caption, 'row');
+  label.insertAdjacentHTML('beforeend', '<svg aria-hidden="true"><use href="#expand"/></svg>');
+  const img = el('img');
+  img.alt = caption;
+  img.src = url;
+  pending.push(img.decode());
+  button.append(label, img);
+  button.onclick = () => photos(title, [{ url, caption }]);
+  return button;
+}
+
 async function loadLayers() {
   layerRequest?.abort();
   layerRequest = new AbortController();
@@ -119,20 +139,8 @@ async function loadLayers() {
     const pending = [];
     for (const group of layerGroups) {
       const column = el('div');
-      for (const [key, caption] of group) {
-        const url = data.images[key];
-        const button = el('button', null, 'layerCard');
-        button.setAttribute('aria-label', '放大查看' + caption);
-        const label = el('span', caption, 'row');
-        label.insertAdjacentHTML('beforeend', '<svg aria-hidden="true"><use href="#expand"/></svg>');
-        const img = el('img');
-        img.alt = caption;
-        img.src = url;
-        pending.push(img.decode());
-        button.append(label, img);
-        button.onclick = () => photos(`${pair} · ${kind}`, [{ url, caption }]);
-        column.append(button);
-      }
+      for (const [key, caption] of group)
+        column.append(layerCard(`${pair} · ${kind}`, data.images[key], caption, pending));
       grid.append(column);
     }
     await Promise.all(pending);
@@ -159,6 +167,151 @@ layerPanel.querySelector('.close').onclick = () => layerPanel.close();
 layerPanel.onclose = () => {
   layerRequest.abort();
   $('layerGrid').replaceChildren();
+};
+
+const fusionPanel = $('fusionPanel'),
+  fusionPair = $('fusionPair'),
+  fusionDownload = $('fusionDownload'),
+  fusionGrid = $('fusionGrid'),
+  runFusion = $('runFusion');
+let fusionRequest;
+
+function fusionStatus(message, failed = false) {
+  const status = $('fusionState');
+  if (status.textContent !== message) status.textContent = message;
+  status.classList.toggle('failed', failed);
+}
+function clearFusion() {
+  fusionRequest?.abort();
+  fusionRequest = null;
+  if (fusionGrid.hidden) return;
+  fusionDownload.hidden = fusionGrid.hidden = true;
+  fusionDownload.removeAttribute('href');
+  fusionGrid.replaceChildren();
+}
+function fusionChanged() {
+  if ($('fusionExperts').hidden) return;
+  clearFusion();
+  runFusion.disabled = false;
+  const active = experts.some(({ slider }) => slider.valueAsNumber > 0);
+  fusionStatus(active ? '运行后可对比原图与融合结果。' : '所有图层强度均为零，将输出原图。');
+}
+function expertControls(task) {
+  const { label, strength } = tasks[task];
+  const group = el('fieldset', null, { sky: 'green', nebula: 'violet', stars: 'amber' }[task]);
+  const model = el('select'),
+    slider = el('input'),
+    amount = el('output'),
+    row = el('div', null, 'row');
+  model.setAttribute('aria-label', label + '模型');
+  slider.type = 'range';
+  slider.id = 'strength-' + task;
+  slider.min = 0;
+  slider.max = 1;
+  slider.step = 0.01;
+  slider.setAttribute('aria-label', label + '强度');
+  amount.setAttribute('for', slider.id);
+  const caption = el('label', '强度');
+  caption.htmlFor = slider.id;
+  row.append(caption, slider, amount);
+  group.append(el('legend', label), model, row);
+  $('fusionExperts').append(group);
+
+  function display() {
+    amount.value = Math.round(slider.valueAsNumber * 100) + '%';
+    slider.setAttribute('aria-valuetext', amount.value);
+  }
+  function syncModel() {
+    if (!model.value) slider.value = 0;
+    else if (slider.disabled) slider.value = strength;
+    slider.disabled = !model.value;
+    display();
+  }
+  function load(names) {
+    const selected = model.value;
+    model.replaceChildren(
+      new Option(names.length ? '不启用' : '暂无可用模型', ''),
+      ...names.map((name) => new Option(name, name)),
+    );
+    model.disabled = !names.length;
+    if (names.includes(selected)) model.value = selected;
+    syncModel();
+  }
+  model.onchange = () => {
+    syncModel();
+    fusionChanged();
+  };
+  slider.oninput = () => {
+    display();
+    fusionChanged();
+  };
+  return { task, model, slider, load };
+}
+const experts = Object.keys(tasks).filter((task) => task !== 'full').map(expertControls);
+
+async function loadExperts() {
+  clearFusion();
+  runFusion.disabled = true;
+  $('fusionExperts').hidden = $('retryExperts').hidden = true;
+  if (!fusionPair.length) {
+    fusionStatus('未找到可用的 RGB 或 SHO 图像对。', true);
+    return;
+  }
+  fusionStatus('正在读取专家模型…');
+  fusionRequest = new AbortController();
+  const { signal } = fusionRequest;
+  try {
+    const models = await api('experts', null, signal);
+    if (signal.aborted) return;
+    for (const expert of experts) expert.load(models[expert.task]);
+    fusionRequest = null;
+    $('fusionExperts').hidden = false;
+    fusionChanged();
+  } catch (e) {
+    if (signal.aborted) return;
+    fusionStatus('模型加载失败：' + e.message, true);
+    $('retryExperts').hidden = false;
+  }
+}
+$('openFusion').onclick = () => {
+  fusionPanel.showModal();
+  loadExperts();
+};
+$('retryExperts').onclick = loadExperts;
+fusionPanel.querySelector('.close').onclick = () => fusionPanel.close();
+fusionPanel.onclose = clearFusion;
+fusionPair.onchange = fusionChanged;
+runFusion.onclick = async () => {
+  clearFusion();
+  const pair = fusionPair.value,
+    models = {},
+    strengths = {};
+  for (const { task, model, slider } of experts) {
+    if (model.value) models[task] = model.value;
+    strengths[task] = slider.valueAsNumber;
+  }
+  runFusion.disabled = true;
+  fusionStatus(`正在融合 ${pair}…`);
+  fusionRequest = new AbortController();
+  const { signal } = fusionRequest;
+  try {
+    const data = await api('fuse', { pair, models, strengths }, signal);
+    if (signal.aborted) return;
+    const pending = [];
+    const before = layerCard(pair, data.source, '原图 · light.png', pending),
+      after = layerCard(pair, data.result, '融合结果', pending);
+    await Promise.all(pending);
+    if (signal.aborted) return;
+    fusionGrid.replaceChildren(before, after);
+    fusionDownload.href = data.download;
+    fusionDownload.hidden = fusionGrid.hidden = false;
+    fusionStatus('融合完成 · 点击预览图可放大查看。');
+  } catch (e) {
+    if (signal.aborted) return;
+    fusionStatus('融合失败：' + (e.name === 'EncodingError' ? '无法读取预览图' : e.message), true);
+  } finally {
+    if (!signal.aborted) runFusion.disabled = false;
+  }
 };
 
 function gallery() {
@@ -248,11 +401,12 @@ function update() {
   }
   $('total').textContent = visible + ' 组';
   for (const key of Object.keys(count)) $('n' + key).textContent = count[key];
-  const problem = duplicate
-    ? '同一天体只选一组，避免跨集泄漏。'
-    : !count.train || !count.val
-      ? '至少选择一组训练数据和一组验证数据。'
-      : '';
+  const expert = form.elements.task.value !== 'full';
+  let problem = '';
+  if (expert && modes.has('L')) problem = '分层训练不支持亮度图像，请排除 L 数据。';
+  else if (expert && modes.size > 1) problem = '分层训练不能混用 RGB 和 SHO，请只选一种。';
+  else if (duplicate) problem = '同一天体只选一组，避免跨集泄漏。';
+  else if (!count.train || !count.val) problem = '至少选择一组训练数据和一组验证数据。';
   $('hint').textContent = problem || (modes.size > 1 ? '当前混合了 RGB 和 SHO，建议分开训练。' : '');
   const active = state?.active;
   $('libraryCounts').textContent =
@@ -273,6 +427,7 @@ function update() {
   $('output').title = catalog.runs + '/' + form.elements.name.value;
 }
 function inputs() {
+  for (const [task, { label }] of Object.entries(tasks)) form.elements.task.add(new Option(label, task));
   Object.entries(labels).forEach(([key, text]) => {
     const label = el('label', text);
     const input = el(key === 'device' ? 'select' : 'input');
@@ -300,18 +455,30 @@ function inputs() {
   });
 }
 function newName() {
-  const d = new Date();
-  return (
-    'rgb-' +
+  const d = new Date(),
+    task = form.elements.task.value,
+    name = form.elements.name;
+  name.value = name.defaultValue =
+    (task === 'full' ? 'rgb' : task) + '-' +
     [d.getFullYear(), d.getMonth() + 1, d.getDate(), d.getHours(), d.getMinutes(), d.getSeconds()]
       .map((n) => String(n).padStart(2, '0'))
-      .join('')
-  );
+      .join('');
 }
+function taskInfo() {
+  const task = form.elements.task.value;
+  $('taskHint').textContent = tasks[task].hint;
+  $('modelIO').textContent = task === 'full' ? 'RGB → RGB' : 'RGB + 软蒙版 → RGB';
+}
+form.elements.task.onchange = () => {
+  if (form.elements.name.value === form.elements.name.defaultValue) newName();
+  taskInfo();
+  update();
+};
 function reset() {
   split = { ...catalog.roles };
-  form.elements.name.value = newName();
   for (const [key, v] of Object.entries(catalog.options)) form.elements[key].value = v;
+  newName();
+  taskInfo();
   gallery();
   error();
 }
@@ -337,7 +504,7 @@ async function submit(path, data) {
     const result = await api(path, data);
     selection = result.name;
     $('epoch').value = '';
-    if (path === 'start') form.elements.name.value = newName();
+    if (path === 'start') newName();
     showMonitor(true);
   } catch (e) {
     error(e.message);
@@ -348,7 +515,8 @@ async function submit(path, data) {
 }
 form.onsubmit = (e) => {
   e.preventDefault();
-  const options = {};
+  if ($('start').disabled || state?.active) return;
+  const options = { task: form.elements.task.value };
   for (const k of Object.keys(labels))
     options[k] = k === 'device' ? form.elements[k].value : Number(form.elements[k].value);
   submit('start', { name: form.elements.name.value.trim(), options, roles: split });
@@ -358,7 +526,7 @@ function action(resume) {
     job = state.job;
   $('question').textContent = (resume ? '继续训练' : '停止训练') + ' · ' + job.name;
   $('explain').textContent = resume
-    ? '从 last.pt 恢复权重、优化器与历史记录，沿用原配置。'
+    ? `${tasks[job.options.task].label} · 从 last.pt 恢复权重、优化器与历史记录，沿用原配置。`
     : '将立即结束当前进程，未完成的一轮会丢失。只有已保存 last.pt 的实验可以续训。';
   $('more').hidden = !resume;
   $('additional').disabled = !resume;
@@ -504,7 +672,7 @@ function render() {
   $('live').classList.toggle('active', !!active);
   update();
   $('goLive').classList.toggle('running', job?.status === 'running');
-  $('runName').textContent = job ? `${phases[job.status]} · ${job.name}` : '暂无实验';
+  $('runName').textContent = job ? `${phases[job.status]} · ${tasks[job.options.task].label} · ${job.name}` : '暂无实验';
   if ($('monitor').hidden) {
     const last = records?.at(-1);
     const key = `${job?.name}:${last?.epoch}`;
@@ -554,7 +722,7 @@ function render() {
   const phase = inStep ? (stage === 'train' ? '训练' : '验证') : running ? '准备中' : phases[job.status];
   const seconds = Math.floor((job.ended || Date.now() / 1000) - job.started);
   $('status').textContent =
-    `${phases[job.status]}  ·  ${job.device.toUpperCase()}  ·  ${new Date(job.started * 1000).toLocaleString()}${job.status === 'interrupted' ? '' : `  ·  本次 ${Math.floor(seconds / 60)} 分 ${seconds % 60} 秒`}`;
+    `${tasks[job.options.task].label}  ·  ${phases[job.status]}  ·  ${job.device.toUpperCase()}  ·  ${new Date(job.started * 1000).toLocaleString()}${job.status === 'interrupted' ? '' : `  ·  本次 ${Math.floor(seconds / 60)} 分 ${seconds % 60} 秒`}`;
   $('phase').textContent = `${phase}  ·  第 ${inStep ? epoch : current} / ${total} 轮`;
   $('step').textContent = inStep
     ? `步数 ${step} / ${steps}   ·   Loss ${loss}`
@@ -830,7 +998,12 @@ api('catalog')
   .then((data) => {
     catalog = data;
     $('machine').textContent = '本机 · ' + catalog.device.toUpperCase();
-    for (const pair of catalog.pairs) $('layerPair').add(new Option(pair.id, pair.id));
+    for (const pair of catalog.pairs) {
+      $('layerPair').add(new Option(pair.id, pair.id));
+      if (!pair.issue && fieldMode(pair) !== 'L') fusionPair.add(new Option(pair.id, pair.id));
+    }
+    fusionPair.disabled = !fusionPair.length;
+    $('openFusion').disabled = false;
     $('openLayers').disabled = !catalog.pairs.length;
     inputs();
     reset();

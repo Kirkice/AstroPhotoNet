@@ -9,6 +9,7 @@ from .data import prepare_pair
 from .images import PREPROCESSING, preprocess, read_finished, read_linear, write_finished
 from .denoise import load_denoiser, train_png
 from .model import check_tile, load_model, predict_tiled
+from .masks import EXPERTS, load_masks
 from .postprocess import POSTPROCESSING, coverage_feather, protect_compact_sources
 from .stack import stack_rgb
 from .train_config import add_training_arguments, resolve_training_args
@@ -40,6 +41,24 @@ def _train(args) -> None:
 
 def _train_png(args) -> None:
     train_png(resolve_training_args(args))
+
+
+def _masks(args) -> None:
+    for pair in args.pairs:
+        load_masks(pair / "light.png", refresh=args.refresh)
+        print(f"Masks ready: {pair}")
+
+
+def _fuse(args) -> None:
+    from .fusion import fuse_image
+    models = {task: getattr(args, task) for task in EXPERTS if getattr(args, task)}
+    strengths = {task: getattr(args, task + "_strength") for task in EXPERTS}
+    for task in EXPERTS:
+        if strengths[task] is None:
+            strengths[task] = float(task in models)
+    if not models:
+        raise ValueError("specify at least one expert checkpoint with --sky, --nebula or --stars")
+    fuse_image(args.source, args.output, models, strengths, get_device(args.device), args.tile, args.halo)
 
 
 def _denoise(args) -> None:
@@ -129,6 +148,21 @@ def main() -> None:
                           help="train an RGB denoiser on aligned light.png / truth.png directories")
     add_training_arguments(png, png=True)
     png.set_defaults(run_command=_train_png)
+
+    masks = cmds.add_parser("masks", help="prepare input-only expert masks for PNG pair directories")
+    masks.add_argument("pairs", type=Path, nargs="+", metavar="PAIR")
+    masks.add_argument("--refresh", action="store_true", help="recompute even when cached masks are current")
+    masks.set_defaults(run_command=_masks)
+
+    fuse = cmds.add_parser("fuse", help="blend one or more trained experts on a stretched RGB image")
+    fuse.add_argument("--source", type=Path, required=True)
+    fuse.add_argument("--output", type=Path, required=True)
+    for task in EXPERTS:
+        fuse.add_argument("--" + task, type=Path, metavar="CHECKPOINT")
+        fuse.add_argument("--" + task + "-strength", type=float, help="0 to 1 (default 1 for supplied models)")
+    fuse.add_argument("--device", default="auto")
+    _tile_flags(fuse)
+    fuse.set_defaults(run_command=_fuse)
 
     denoise = cmds.add_parser("denoise", help="restore a stretched RGB image with a train-png checkpoint")
     denoise.add_argument("--source", type=Path, required=True)

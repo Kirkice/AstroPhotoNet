@@ -4,6 +4,7 @@ import json
 import math
 import mimetypes
 import os
+import pickle
 import re
 import struct
 import subprocess
@@ -14,13 +15,17 @@ from functools import lru_cache
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlencode, urlsplit
+from uuid import uuid4
 
 import cv2
 import torch
 
 from .layers import analyze, png_bytes
+from .fusion import fuse_image
+from .masks import EXPERTS, MASK_VERSION
+from .model import EXPERT, PNG_PREPROCESSING
 from .png_data import png_field
-from .train_config import _PNG_OPTIONS, resolve_training_args
+from .train_config import _PNG_OPTIONS, resolve_training_args, validate_png_task
 from .training import get_device
 
 STATIC = Path(__file__).with_name('static')
@@ -77,6 +82,21 @@ def layer_preview(path, mtime):
     return stats, {name: png_bytes(image, 8) for name, image in images.items()}
 
 
+@lru_cache(maxsize=128)
+def expert_task(path, mtime):
+    # CLI runs have no dashboard metadata. Inspect the checkpoint without
+    # materializing model and optimizer tensors on the host or GPU.
+    try:
+        data = torch.load(path, map_location='meta', weights_only=True)
+    except (OSError, EOFError, RuntimeError, pickle.UnpicklingError):
+        return None
+    if (isinstance(data, dict) and data.get('architecture') == EXPERT
+            and data.get('preprocessing') == PNG_PREPROCESSING and data.get('mask_version') == MASK_VERSION
+            and data.get('task') in EXPERTS):
+        return data['task']
+    return None
+
+
 def history(path):
     if not path.is_file():
         return []
@@ -109,6 +129,8 @@ class Dashboard:
         if torch.cuda.is_available():
             self.devices.append('cuda')
         self.lock = threading.Lock()
+        self.fusing = False
+        self.fusion_id = None
         self.process = None
         self.active = None
 
@@ -156,6 +178,7 @@ class Dashboard:
     def _read(self, name):
         self._run(name)
         data = json.loads(self._meta(name).read_text(encoding='utf-8'))
+        data['options'].setdefault('task', 'full')
         if data['status'] in ('running', 'stopping') and data != self.active:
             data['status'] = 'interrupted'
         return data
@@ -183,6 +206,8 @@ class Dashboard:
             self._update()
             if self.active:
                 raise ValueError('已有训练任务运行中')
+            if self.fusing:
+                raise ValueError('正在融合图像，请等待完成')
             name = data.get('name')
             folder = self._run(name)
             resume = data.get('resume') is True
@@ -223,6 +248,7 @@ class Dashboard:
                 groups[role].append(str(self.root / key))
             if not all(groups.values()):
                 raise ValueError('请至少选择一个训练天体和一个验证天体')
+            validate_png_task(options['task'], groups['train'] + groups['val'])
             cmd = [sys.executable, '-u', '-m', 'sirlimax', 'train-png', '--run', str(folder)]
             for group, paths in groups.items():
                 cmd.extend(['--' + group, *paths])
@@ -250,6 +276,62 @@ class Dashboard:
             self._save(self.active)
             self.process.terminate()
             return dict(name=name)
+
+    def experts(self):
+        available = {task: [] for task in EXPERTS}
+        for path in sorted(self.runs.glob('*/best.pt')):
+            name = path.parent.name
+            if (not NAME.fullmatch(name) or path.parent.is_symlink() or path.is_symlink()
+                    or not path.is_file()):
+                continue
+            task = expert_task(path, path.stat().st_mtime_ns)
+            if task:
+                available[task].append(name)
+        return available
+
+    def fuse(self, data):
+        pair, names, strengths = data.get('pair'), data.get('models'), data.get('strengths')
+        if not isinstance(pair, str) or not isinstance(names, dict) or not isinstance(strengths, dict):
+            raise ValueError('融合配置不完整')
+        path = self._pair_path(dict(pair=pair, kind='light'))
+        if self.pairs[pair]['issue']:
+            raise ValueError('请选择有效的 RGB 或 SHO 图像对')
+        if strengths.keys() != set(EXPERTS):
+            raise ValueError('请指定三个专家强度')
+        available = self.experts()
+        models = {}
+        for task, name in names.items():
+            if name not in available.get(task, ()):
+                raise ValueError('专家权重不存在或任务不匹配')
+            models[task] = self._run(name) / 'best.pt'
+        with self.lock:
+            self._update()
+            if self.active or self.fusing:
+                raise ValueError('设备正在训练或融合，请稍后再试')
+            self.fusing = True
+        key = uuid4().hex
+        tmp = self.directory / f'{key}.png'
+        try:
+            fuse_image(path, tmp, models, strengths, get_device('auto'))
+            with self.lock:
+                tmp.replace(self.directory / 'fusion.png')
+                self.fusion_id = key
+        finally:
+            with self.lock:
+                self.fusing = False
+            tmp.unlink(missing_ok=True)
+        url = f'/api/fusion?id={key}'
+        return dict(source='/api/image?' + urlencode(dict(pair=pair, kind='light')),
+                    result=url, download=url + '&download=1')
+
+    def fusion_image(self, query):
+        with self.lock:
+            if not self.fusion_id or query.get('id') != self.fusion_id:
+                raise ValueError('融合预览已过期，请重新生成')
+            path = self.directory / 'fusion.png'
+            if query.get('download') == '1':
+                return path.read_bytes(), 'image/png'
+            return thumbnail(path, self.fusion_id), 'image/jpeg'
 
     def _pair_path(self, q):
         if q.get('pair') not in self.pairs or q.get('kind') not in ('light', 'truth'):
@@ -287,10 +369,12 @@ class Dashboard:
 
 
 class Handler(BaseHTTPRequestHandler):
-    def _send(self, status, data, mime='application/json'):
+    def _send(self, status, data, mime='application/json', *, download=False):
         body = data if isinstance(data, bytes) else json.dumps(data).encode()
         self.send_response(status)
         self.send_header('Content-Type', mime)
+        if download:
+            self.send_header('Content-Disposition', 'attachment; filename="fusion.png"')
         self.send_header('Content-Length', str(len(body)))
         self.send_header('Cache-Control', 'no-store')
         self.send_header('X-Content-Type-Options', 'nosniff')
@@ -312,10 +396,16 @@ class Handler(BaseHTTPRequestHandler):
             data = json.loads(self.rfile.read(size))
             if not isinstance(data, dict):
                 raise ValueError('无效请求')
+            if url.path == '/api/fuse':
+                return self._send(200, app.fuse(data))
             if url.path == '/api/start':
                 return self._send(200, app.start(data))
             if url.path == '/api/stop':
                 return self._send(200, app.stop(data.get('name')))
+        elif url.path == '/api/experts':
+            return self._send(200, app.experts())
+        elif url.path == '/api/fusion':
+            return self._send(200, *app.fusion_image(q), download=q.get('download') == '1')
         elif url.path == '/api/catalog':
             return self._send(200, app.catalog())
         elif url.path == '/api/state':

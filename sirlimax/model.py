@@ -10,6 +10,7 @@ from .images import PREPROCESSING
 LEGACY_ARCHITECTURE = "residual-unet-6x3-v1"
 ARCHITECTURE = "residual-unet-6x3-headroom-v2"
 DENOISER = "residual-unet-rgb-denoise-v1"
+EXPERT = "residual-unet-rgb-mask-v1"
 PNG_PREPROCESSING = "rgb-unit-range-v1"
 
 
@@ -51,7 +52,7 @@ class ResidualUNet(nn.Module):
         super().__init__()
         self.architecture = architecture
         channels = [width * i for i in (1, 2, 3, 4)]
-        channels_in = 3 if architecture == DENOISER else 6
+        channels_in = {DENOISER: 3, EXPERT: 4}.get(architecture, 6)
         self.stem = nn.Sequential(nn.Conv2d(channels_in, width, 3, padding=1), ResidualBlock(width))
         self.down = nn.ModuleList(nn.Sequential(nn.Conv2d(a, b, 2, stride=2), ResidualBlock(b)) for a, b in zip(channels, channels[1:]))
         self.up = nn.ModuleList(Up(b, a) for a, b in reversed(list(zip(channels, channels[1:]))))
@@ -67,7 +68,7 @@ class ResidualUNet(nn.Module):
             x = down(x)
         for up, skip in zip(self.up, reversed(skips)):
             x = up(x, skip)
-        baseline = inputs if self.architecture == DENOISER else inputs[:, 3:6]
+        baseline = inputs[:, :3] if self.architecture in (DENOISER, EXPERT) else inputs[:, 3:6]
         delta = self.output(x)
         if self.architecture == LEGACY_ARCHITECTURE:
             return baseline + delta
@@ -104,7 +105,8 @@ def check_tile(tile: int, halo: int) -> None:
 
 
 @torch.inference_mode()
-def predict_tiled(model: nn.Module, source: np.ndarray, device: torch.device, tile: int, halo: int) -> np.ndarray:
+def predict_tiled(model: nn.Module, source: np.ndarray, device: torch.device, tile: int, halo: int,
+                  *, masks: tuple[np.ndarray, ...] = ()) -> np.ndarray:
     check_tile(tile, halo)
     h, w, _ = source.shape
     core = tile - 2 * halo
@@ -114,6 +116,10 @@ def predict_tiled(model: nn.Module, source: np.ndarray, device: torch.device, ti
             sy, sx = max(0, y - halo), max(0, x - halo)
             ey, ex = min(h, y - halo + tile), min(w, x - halo + tile)
             patch = source[sy:ey, sx:ex]
+            if masks:
+                # Assemble only this tile, not another H×W copy of RGB and all masks.
+                planes = [mask[sy:ey, sx:ex, None] for mask in masks]
+                patch = np.concatenate([patch, *planes], axis=2)
             top, left = sy - (y - halo), sx - (x - halo)
             bottom, right = tile - patch.shape[0] - top, tile - patch.shape[1] - left
             if top or bottom or left or right:
