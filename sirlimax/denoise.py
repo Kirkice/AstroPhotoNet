@@ -74,8 +74,12 @@ def _luma(rgb):
     return sum(w * rgb[:, i:i + 1] for i, w in enumerate(LUMA))
 
 
+def _mean7(y):
+    return F.avg_pool2d(y, 7, stride=1, padding=3, count_include_pad=False)
+
+
 def _contrast(y):
-    return y - F.avg_pool2d(y, 7, stride=1, padding=3, count_include_pad=False)
+    return y - _mean7(y)
 
 
 def _reference_peaks(target):
@@ -86,15 +90,53 @@ def _reference_peaks(target):
     return peaks.to(target.dtype), contrast
 
 
-def _components(diff, target):
-    """Luma, blue/red chroma and reference-star contrast errors per crop."""
+def _color_errors(diff):
     y = _luma(diff)
-    dims = (1, 2, 3)
-    chroma = (diff[:, ::2] - y).abs().mean(dims)
+    return y, (diff[:, ::2] - y).abs().mean(_DIMS)
+
+
+def _components(diff, target):
+    """Legacy full-image training keeps its original contrast objective."""
+    y, chroma = _color_errors(diff)
     peaks, _ = _reference_peaks(target)
     mask = F.max_pool2d(peaks, 3, 1, 1)
-    stars = (_contrast(y).abs() * mask).sum(dims) / mask.sum(dims).clamp_min(1)
-    return y.abs().mean(dims), chroma, stars
+    stars = (_contrast(y).abs() * mask).sum(_DIMS) / mask.sum(_DIMS).clamp_min(1)
+    return y.abs().mean(_DIMS), chroma, stars
+
+
+def _mean3(y):
+    return F.avg_pool2d(y, 3, stride=1, padding=1, count_include_pad=False)
+
+
+def _joint_stars(y_error, target, prior):
+    """Measure stellar shape and background-subtracted aperture brightness per crop."""
+    with torch.no_grad():
+        ref = _luma(target)
+        inner = _mean3(ref)
+        background = _mean7(ref)
+        # Difference of 3x3 and surrounding 40-pixel ring means. Ignore incomplete rings.
+        signal = (inner - background) * (49 / 40)
+        peaks = inner == F.max_pool2d(inner, 3, 1, 1)
+        # A lone hot pixel has only 1/9 of its peak in the aperture average.
+        peak = F.max_pool2d(ref, 3, 1, 1) - background
+        noise = (ref - inner).abs().clamp_max(0.08).mean(_DIMS, keepdim=True)
+        # Source support admits faint stars; strong reference detections can recover
+        # stars missing from the light mask. Never route on the learned gate itself.
+        threshold = (noise * (3.0 - 1.5 * prior)).clamp_min(0.003)
+        supported = peaks & (signal > threshold) & (signal > 0.16 * peak)
+        weight = supported * (0.25 + 0.75 * prior)
+        weight[:, :, :3] = weight[:, :, -3:] = 0
+        weight[:, :, :, :3] = weight[:, :, :, -3:] = 0
+        count = weight.sum(_DIMS).clamp_min(1)
+        # Cap the relative boost so near-black pixels cannot dominate a crop.
+        weight = weight * (1 + 0.025 / signal.clamp_min(0.025))
+
+    background_error = _mean7(y_error)
+    shape = (_mean3((y_error - background_error).abs()) * weight).sum(_DIMS) / count
+    # Keep the signed residual differentiable even if a star has disappeared.
+    delta = (_mean3(y_error) - background_error) * (49 / 40)
+    aperture = ((delta.abs() + 0.5 * (-delta).relu()) * weight).sum(_DIMS) / count
+    return shape, aperture
 
 
 # Relative priorities for luminance, chroma, multiscale structure and edges.
@@ -233,10 +275,17 @@ def _epoch(model, loader, device, args, epoch, optimizer=None):
                 terms = _expert_loss(prediction, source, target, args)
             else:
                 diff = prediction - target
-                y, color, stars = _components(diff, target)
+                if args.task == "joint":
+                    y_error, color = _color_errors(diff)
+                    y = y_error.abs().mean(_DIMS)
+                    shape, aperture = _joint_stars(y_error, target, source[:, 5:6])
+                    stars = 0.5 * (shape + aperture)
+                else:
+                    y, color, stars = _components(diff, target)
                 loss = y + args.chroma_weight * color + args.star_weight * stars
                 terms = dict(loss=loss, luma=y, chroma=color, star=stars)
                 if args.task == "joint":
+                    terms.update(star_shape=shape, star_aperture=aperture)
                     _joint_terms(proposal, target, diff, args, terms)
             loss = terms["loss"]
             if training:
@@ -315,7 +364,14 @@ def train_png(args) -> None:
                 group["lr"] = args.lr
         history = previous["history"]
         del previous
-    best = min(history, key=lambda r: r["val_loss"], default=None)
+    # Retain epoch numbering and AdamW state from contrast-only checkpoints,
+    # but never select best.pt or early-stop against a different objective.
+    comparable = history
+    if args.task == "joint" and history:
+        comparable = (row for row in history if "val_star_aperture" in row)
+        if "val_star_aperture" not in history[-1]:
+            print("New joint star loss: restarting validation ranking and patience", file=sys.stderr)
+    best = min(comparable, key=lambda r: r["val_loss"], default=None)
     if best:
         best_path = args.resume if best == history[-1] else args.resume.parent / "best.pt"
         if best_path != args.resume and _checkpoint(best_path, args.task)["metrics"] != best:
