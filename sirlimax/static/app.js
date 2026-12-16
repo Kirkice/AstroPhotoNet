@@ -11,15 +11,19 @@ const labels = {
   val_patches: '每组验证裁块',
   chroma_weight: '色度权重',
   star_weight: '星点权重',
+  low_freq_weight: '低频损失权重',
   patience: '早停耐心轮数',
   seed: '随机种子',
 };
 const tasks = {
   full: { label: '整图降噪', hint: '整图重建，兼顾色彩和星点' },
+  joint: { label: 'Joint 三专家联合降噪', hint: '背景、星云和星点专家联合训练，逐像素融合' },
   sky: { label: 'SkyClean 背景净化', hint: '背景蒙版 · 抑制亮度与彩色噪声', strength: 0.8 },
   nebula: { label: 'NebulaRestore 星云修复', hint: '星云蒙版 · 保留多尺度结构与细节', strength: 0.6 },
   stars: { label: 'StarRestore 星点保护', hint: '星点蒙版 · 保护通量、星色与位置', strength: 0.25 },
 };
+const jointShape = { width: 32, patch: 512, batch: 1 };
+let previousShape;
 const roles = { train: '训练', val: '验证', off: '不使用' };
 const phases = {
   running: '训练中',
@@ -77,15 +81,6 @@ function photos(title, items) {
   $('photos').replaceChildren(...items.map((i) => figure(i.url, i.caption)));
   $('photo').showModal();
 }
-function fieldMode(p) {
-  return (
-    p.id
-      .split('/')
-      .at(-1)
-      .match(/^(SHO|L)$/i)?.[0]
-      .toUpperCase() || 'RGB'
-  );
-}
 const targets = {
   m16: '鹰状星云',
   m20: '三叶星云',
@@ -95,6 +90,10 @@ const targets = {
   wizardnebula: '巫师星云',
   thewing: '面纱星云',
   tadpole: '蝌蚪星云',
+  m8_t1p1: '礁湖星云',
+  rosette_p1: '玫瑰星云',
+  lbn777: '小鹰星云',
+  ngc7000: '北美星云',
 };
 $('manage').onclick = () => $('library').showModal();
 $('confirmPairs').onclick = $('library').querySelector('.close').onclick = () => $('library').close();
@@ -247,7 +246,7 @@ function expertControls(task) {
   };
   return { task, model, slider, load };
 }
-const experts = Object.keys(tasks).filter((task) => task !== 'full').map(expertControls);
+const experts = Object.keys(tasks).filter((task) => tasks[task].strength !== undefined).map(expertControls);
 
 async function loadExperts() {
   clearFusion();
@@ -317,8 +316,7 @@ runFusion.onclick = async () => {
 function gallery() {
   const cards = [], tiles = [];
   for (const pair of catalog.pairs) {
-    const mode = fieldMode(pair),
-      id = pair.id;
+    const { mode, id } = pair;
     const card = el('article', null, 'card');
     card.dataset.mode = mode;
     card.dataset.id = id;
@@ -401,10 +399,10 @@ function update() {
   }
   $('total').textContent = visible + ' 组';
   for (const key of Object.keys(count)) $('n' + key).textContent = count[key];
-  const expert = form.elements.task.value !== 'full';
+  const layered = form.elements.task.value !== 'full';
   let problem = '';
-  if (expert && modes.has('L')) problem = '分层训练不支持亮度图像，请排除 L 数据。';
-  else if (expert && modes.size > 1) problem = '分层训练不能混用 RGB 和 SHO，请只选一种。';
+  if (layered && modes.has('L')) problem = '分层训练不支持亮度图像，请排除 L 数据。';
+  else if (layered && modes.size > 1) problem = '分层训练不能混用 RGB 和 SHO，请只选一种。';
   else if (duplicate) problem = '同一天体只选一组，避免跨集泄漏。';
   else if (!count.train || !count.val) problem = '至少选择一组训练数据和一组验证数据。';
   $('hint').textContent = problem || (modes.size > 1 ? '当前混合了 RGB 和 SHO，建议分开训练。' : '');
@@ -438,17 +436,14 @@ function inputs() {
     else {
       input.type = 'number';
       input.required = true;
-      input.min = ['seed', 'patience', 'star_weight', 'chroma_weight', 'lr'].includes(key)
-        ? 0
-        : key === 'patch'
-          ? 8
-          : 1;
-      input.step = ['lr', 'star_weight', 'chroma_weight'].includes(key) ? 'any' : key === 'patch' ? 8 : 1;
+      const continuous = ['lr', 'star_weight', 'chroma_weight', 'low_freq_weight'].includes(key);
+      input.min = continuous || ['seed', 'patience'].includes(key) ? 0 : key === 'patch' ? 8 : 1;
+      input.step = continuous ? 'any' : key === 'patch' ? 8 : 1;
     }
     label.append(input);
     const panel = ['patch', 'batch', 'seed', 'val_patches'].includes(key)
       ? 'crops'
-      : ['width', 'chroma_weight', 'star_weight'].includes(key)
+      : ['width', 'chroma_weight', 'star_weight', 'low_freq_weight'].includes(key)
         ? 'modelFields'
         : 'fields';
     $(panel).append(label);
@@ -467,14 +462,30 @@ function newName() {
 function taskInfo() {
   const task = form.elements.task.value;
   $('taskHint').textContent = tasks[task].hint;
-  $('modelIO').textContent = task === 'full' ? 'RGB → RGB' : 'RGB + 软蒙版 → RGB';
+  const joint = task === 'joint';
+  $('architecture').textContent = $('modelType').textContent = joint ? 'NAF U-Net + 全局上下文' : 'Residual U-Net';
+  $('modelIO').textContent = joint ? 'RGB + 蒙版 + 上下文 → RGB' : task === 'full' ? 'RGB → RGB' : 'RGB + 软蒙版 → RGB';
+  const weight = form.elements.low_freq_weight;
+  weight.disabled = weight.parentElement.hidden = !joint;
+  if (!joint) weight.value = catalog.options.low_freq_weight;
 }
 form.elements.task.onchange = () => {
+  if (form.elements.task.value === 'joint') {
+    previousShape = {};
+    for (const [key, value] of Object.entries(jointShape)) {
+      previousShape[key] = form.elements[key].value;
+      form.elements[key].value = value;
+    }
+  } else if (previousShape) {
+    for (const [key, value] of Object.entries(previousShape)) form.elements[key].value = value;
+    previousShape = null;
+  }
   if (form.elements.name.value === form.elements.name.defaultValue) newName();
   taskInfo();
   update();
 };
 function reset() {
+  previousShape = null;
   split = { ...catalog.roles };
   for (const [key, v] of Object.entries(catalog.options)) form.elements[key].value = v;
   newName();
@@ -1000,7 +1011,7 @@ api('catalog')
     $('machine').textContent = '本机 · ' + catalog.device.toUpperCase();
     for (const pair of catalog.pairs) {
       $('layerPair').add(new Option(pair.id, pair.id));
-      if (!pair.issue && fieldMode(pair) !== 'L') fusionPair.add(new Option(pair.id, pair.id));
+      if (!pair.issue && pair.mode !== 'L') fusionPair.add(new Option(pair.id, pair.id));
     }
     fusionPair.disabled = !fusionPair.length;
     $('openFusion').disabled = false;

@@ -25,10 +25,12 @@ from .fusion import fuse_image
 from .masks import EXPERTS, MASK_VERSION
 from .model import EXPERT, PNG_PREPROCESSING
 from .png_data import png_field
-from .train_config import _PNG_OPTIONS, resolve_training_args, validate_png_task
+from .train_config import _PNG_OPTIONS, png_band, resolve_training_args, validate_png_task
 from .training import get_device
 
 STATIC = Path(__file__).with_name('static')
+_DEFAULT_ROOT = Path(__file__).resolve().parents[1] / 'res' / 'denoise'
+_SIBLINGS = ('m8_t1p1', 'rosette_p1', 'lbn777', 'ngc7000')
 NAME = re.compile(r'[\w][\w.-]{0,79}')
 DECODE = threading.Semaphore(2)
 LAYER_LOCK = threading.Lock()
@@ -42,16 +44,29 @@ def image_info(path):
     return struct.unpack('>IIBB', header[16:26])
 
 
+def _pair_folder(root, key):
+    # Only the project catalog has flat sibling pairs. Never grant access
+    # to the entire parent directory, even through a linked folder or file.
+    sibling = root == _DEFAULT_ROOT and key in _SIBLINGS
+    folder = (root.parent if sibling else root) / key
+    boundary = folder if sibling else root
+    for name in ('light.png', 'truth.png'):
+        path = (folder / name).resolve()
+        if not path.is_relative_to(boundary) or not path.is_file():
+            raise ValueError('无效路径')
+    return folder
+
+
 def discover(root):
     pairs = {}
-    for source in sorted(root.rglob('light.png')):
-        folder = source.parent
-        target = folder / 'truth.png'
-        if not target.is_file() or not all(p.resolve().is_relative_to(root) for p in (source, target)):
-            continue
+    keys = {source.parent.relative_to(root).as_posix() for source in root.rglob('light.png')}
+    if root == _DEFAULT_ROOT:
+        keys.update(_SIBLINGS)
+    for key in sorted(keys):
         try:
-            w, h, depth, color = image_info(source)
-            tw, th, bits, tc = image_info(target)
+            folder = _pair_folder(root, key)
+            w, h, depth, color = image_info(folder / 'light.png')
+            tw, th, bits, tc = image_info(folder / 'truth.png')
         except (ValueError, OSError):
             continue
         issue = ''
@@ -59,8 +74,8 @@ def discover(root):
             issue = '尺寸不匹配'
         elif color != 2 or tc != 2 or depth not in (8, 16) or bits not in (8, 16):
             issue = '需要 RGB 图像'
-        key = folder.relative_to(root).as_posix()
-        pairs[key] = dict(id=key, field=png_field(folder), width=w, height=h, depth=depth, issue=issue)
+        pairs[key] = dict(id=key, field=png_field(folder), mode=png_band(folder),
+                          width=w, height=h, depth=depth, issue=issue)
     return pairs
 
 
@@ -121,8 +136,10 @@ class Dashboard:
         self.directory.mkdir(parents=True, exist_ok=True)
         self.options = {k: getattr(args, k) for k in _PNG_OPTIONS}
         self.pairs = discover(self.root)
-        self.roles = {k: 'train' if self.root / k in args.train else 'val' if self.root / k in args.val else 'off'
-                      for k in self.pairs}
+        self.roles = {}
+        for key in self.pairs:
+            folder = _pair_folder(self.root, key)
+            self.roles[key] = 'train' if folder in args.train else 'val' if folder in args.val else 'off'
         self.devices = ['auto', 'cpu']
         if torch.backends.mps.is_available():
             self.devices.append('mps')
@@ -179,6 +196,7 @@ class Dashboard:
         self._run(name)
         data = json.loads(self._meta(name).read_text(encoding='utf-8'))
         data['options'].setdefault('task', 'full')
+        data['options'].setdefault('low_freq_weight', _PNG_OPTIONS['low_freq_weight'][0])
         if data['status'] in ('running', 'stopping') and data != self.active:
             data['status'] = 'interrupted'
         return data
@@ -245,7 +263,7 @@ class Dashboard:
                 if pair['field'] in fields:
                     raise ValueError('同一天体只能选择一组，避免训练与验证泄漏')
                 fields.add(pair['field'])
-                groups[role].append(str(self.root / key))
+                groups[role].append(str(_pair_folder(self.root, key)))
             if not all(groups.values()):
                 raise ValueError('请至少选择一个训练天体和一个验证天体')
             validate_png_task(options['task'], groups['train'] + groups['val'])
@@ -336,10 +354,7 @@ class Dashboard:
     def _pair_path(self, q):
         if q.get('pair') not in self.pairs or q.get('kind') not in ('light', 'truth'):
             raise ValueError('无效图片')
-        path = (self.root / q['pair'] / (q['kind'] + '.png')).resolve()
-        if not path.is_relative_to(self.root):
-            raise ValueError('无效路径')
-        return path
+        return _pair_folder(self.root, q['pair']) / (q['kind'] + '.png')
 
     def layers(self, q):
         path = self._pair_path(q)

@@ -43,9 +43,38 @@ def _tensor(rgb: np.ndarray, mask: np.ndarray | None = None) -> torch.Tensor:
     return torch.from_numpy(chw)
 
 
+class SceneInputs:
+    """Use the same field coordinates for augmented crops and overlapping inference tiles."""
+
+    def __init__(self, path: Path, rgb: np.ndarray):
+        masks = load_masks(path, rgb=rgb)
+        self.priors = tuple(masks[k] for k in EXPERTS)
+        h, w = rgb.shape[:2]
+        scale = min(1 / 8, 64 / max(h, w))
+        sw, sh = max(1, round(w * scale)), max(1, round(h * scale))
+        self.sx, self.sy = sw / w, sh / h
+        thumb = cv2.resize(rgb, (sw, sh), interpolation=cv2.INTER_AREA)
+        thumb = np.divide(thumb, np.iinfo(rgb.dtype).max, dtype=np.float32)
+        # Keep local tone and a field-wide color reference even far from the nebula.
+        self.context = 0.75 * thumb + 0.25 * thumb.mean((0, 1))
+
+    def crop(self, rgb, y, x):
+        h, w = rgb.shape[:2]
+        matrix = np.array([[self.sx, 0, (x + 0.5) * self.sx - 0.5],
+                           [0, self.sy, (y + 0.5) * self.sy - 0.5]])
+        patch = np.empty((h, w, 9), np.float32)
+        np.divide(rgb, np.iinfo(rgb.dtype).max, dtype=np.float32, out=patch[..., :3])
+        for i, plane in enumerate(self.priors, 3):
+            np.divide(plane[y:y+h, x:x+w], 65535, dtype=np.float32, out=patch[..., i])
+        patch[..., 6:] = cv2.warpAffine(self.context, matrix, (w, h),
+                                       flags=cv2.WARP_INVERSE_MAP | cv2.INTER_LINEAR,
+                                       borderMode=cv2.BORDER_REPLICATE)
+        return patch
+
+
 class PngPair:
     def __init__(self, path: Path, patch: int, training: bool, task: str = "full"):
-        if task != "full" and task not in EXPERTS:
+        if task not in ("full", "joint") and task not in EXPERTS:
             raise ValueError(f"unknown PNG task: {task}")
         self.field = png_field(path)
         self.inputs = read_rgb(path / "light.png")
@@ -62,7 +91,8 @@ class PngPair:
         grid[..., 0], grid[..., 1] = ys[:, None], xs
         self.coords = grid.reshape(-1, 2)
         self.mask = None
-        if task != "full":
+        self.scene = SceneInputs(path / "light.png", self.inputs) if task == "joint" else None
+        if task in EXPERTS:
             self.mask = load_masks(path / "light.png", rgb=self.inputs)[task]
             if training:
                 self.coords = _active_coords(self.coords, self.mask, patch)
@@ -73,11 +103,15 @@ class PngPair:
         region = np.s_[y:y + patch, x:x + patch]
         rotation, flip = (0, False) if rng is None else (rng.integers(4), rng.integers(2))
 
-        def view(image):
-            crop = image[region]
+        def augment(crop):
             if rotation:
                 crop = np.rot90(crop, rotation)
             return crop[:, ::-1] if flip else crop
 
-        mask = None if self.mask is None else view(self.mask)
-        return _tensor(view(self.inputs), mask), _tensor(view(self.target)), self.valid
+        if self.scene is not None:
+            patch_rgb = self.scene.crop(self.inputs[region], y, x)
+            source = torch.from_numpy(np.ascontiguousarray(augment(patch_rgb).transpose(2, 0, 1)))
+        else:
+            mask = None if self.mask is None else augment(self.mask[region])
+            source = _tensor(augment(self.inputs[region]), mask)
+        return source, _tensor(augment(self.target[region])), self.valid

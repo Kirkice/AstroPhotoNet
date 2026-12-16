@@ -12,6 +12,25 @@
 
 右侧预览与损失来自已记录的实验，不会因修改参数而改变。每次只运行一个实验。训练监控显示实时步数、每轮损失与 MAE、可切换轮次的验证裁块和日志。关闭浏览器不影响训练；停止任务或用 Ctrl+C 退出服务会丢弃未完成的一轮。已保存 `last.pt` 的网页实验可从历史记录追加轮数。实验参数、状态和日志在输出目录的 `.web/` 中。
 
+## 联合恢复：全图色调、星云渐变与星点
+
+`joint` 在一个模型内联合训练背景、星云、星点三个残差分支。输入为 RGB、只由 `light` 计算的三张软蒙版、全图缩略图对应位置的 RGB（含整场平均色）。共享多尺度编码器使用 NAF 风格的门控卷积。网络可修正传统蒙版权重，按像素融合后再限制输出范围。不需要单独跑 `fuse`，不能用旧 `full`、单专家或 FITS 权重续训。
+
+```powershell
+python -m sirlimax web --config configs/joint.toml
+# 或直接使用 CLI，首次生成蒙版需要额外内存、时间和可写的数据目录
+python -m sirlimax train-png --config configs/joint.toml
+python -m sirlimax train-png --config configs/joint.toml --resume runs/joint-rgb/last.pt --epochs 10
+python -m sirlimax denoise --task joint --checkpoint runs/joint-rgb/best.pt --source res/denoise/M45/RGB/light.png --output output/M45-joint.png
+python -m sirlimax evaluate-png --task joint --checkpoint runs/joint-rgb/best.pt --pairs res/denoise/M45/RGB res/lbn777 --output output/joint-test.json
+```
+
+`configs/joint.toml` 使用宽度 32、512 像素裁块、batch 1。原有五个 RGB 训练天区外，M8、玫瑰星云是同曝光校准对，不代表更长曝光。M78 用于固定裁块选模；M45、小鹰星云留作全图测试。不要将 `res/ngc7000`（SHO）混入 RGB。自备窄带数据请按 `天区/SHO` 放置。显存不足可在新实验中下调裁块尺寸。
+
+损失在融合结果上比较亮度、色度、星点对比度和 8/32/128 像素尺度的 RGB 均值与斜率（`low_freq_weight`）；另在压缩前惩罚相对参考图的暗部和亮部越界。`val_low_freq` 和 `val_clipping` 越小越好，后者是越界损失而非像素比例。不同损失定义的 `val_loss` 不宜直接比较。
+
+全图评估会拒绝训练或验证天区。对旧模型改用 `--task full` 和对应权重，同一批测试图分别比较输入和预测相对 `truth` 的 MAE、PSNR、低频色差、渐变误差、误剪切通道比例与星点对比度误差。PSNR 越高越好，其他误差越低越好。完全一致的 PSNR、无参考星点的星点误差及无相邻块的梯度误差记为 `null`。这些指标针对已拉伸 PNG，不是线性测光结果。
+
 ## 分层专家训练与融合
 
 在工作台选择训练任务。默认 `full` 仍是三通道整图降噪；已有整图权重和实验可继续使用。另三种任务分别训练独立权重，输入为原始 RGB 加一张软蒙版，不是分解后的图层。一次训练一个任务，使用不同的实验名。先试 `sky` 即可，不必等齐三个模型。

@@ -22,7 +22,8 @@ _OPTIONS = {
 }
 _PNG_OPTIONS = {key: spec for key, spec in _OPTIONS.items() if key != "gradient_weight"}
 _PNG_OPTIONS.update(
-    task=("full", "PNG task: full, sky, nebula or stars"),
+    task=("full", "PNG task: full, joint, sky, nebula or stars"),
+    low_freq_weight=(0.5, "joint only: weight of multiscale RGB tone and slope errors"),
     chroma_weight=(1.0, "weight of the color residual relative to luminance"),
     star_weight=(0.2, "weight of compact-source contrast preservation"),
     patience=(15, "stop after this many epochs without validation improvement; 0 disables"),
@@ -70,14 +71,21 @@ def _load_config(path: Path, specs: dict) -> dict:
     return values
 
 
+def png_band(path: Path) -> str:
+    name = Path(path).resolve().name.strip().upper()
+    # The flat Moana directory contains an SII / H-alpha / OIII composite.
+    if name == "NGC7000":
+        return "SHO"
+    return name if name in {"SHO", "L"} else "RGB"
+
+
 def validate_png_task(task: str, paths) -> None:
     from .masks import EXPERTS
     if task == "full":
         return
-    if task not in EXPERTS:
-        raise ValueError("task must be full, sky, nebula or stars")
-    names = (Path(path).name.upper() for path in paths)
-    modes = {name if name in {"SHO", "L"} else "RGB" for name in names}
+    if task != "joint" and task not in EXPERTS:
+        raise ValueError("task must be full, joint, sky, nebula or stars")
+    modes = {png_band(path) for path in paths}
     if "L" in modes or len(modes) > 1:
         raise ValueError("分层训练不能使用 L 或混合 RGB 和 SHO")
 
@@ -108,7 +116,7 @@ def resolve_training_args(args: Namespace) -> Namespace:
         raise ValueError("choose exactly one validation mode: --val / val, or --train-only / train_only = true")
     if not isfinite(options["lr"]) or options["lr"] <= 0:
         raise ValueError("learning rate must be finite and positive")
-    for key in (("chroma_weight", "star_weight") if png else ("gradient_weight",)):
+    for key in (("chroma_weight", "star_weight", "low_freq_weight") if png else ("gradient_weight",)):
         if not isfinite(options[key]) or options[key] < 0:
             raise ValueError(f"{key.replace('_', ' ')} must be finite and nonnegative")
     if png:

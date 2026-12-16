@@ -1,3 +1,4 @@
+from collections.abc import Callable
 from pathlib import Path
 
 import numpy as np
@@ -106,7 +107,8 @@ def check_tile(tile: int, halo: int) -> None:
 
 @torch.inference_mode()
 def predict_tiled(model: nn.Module, source: np.ndarray, device: torch.device, tile: int, halo: int,
-                  *, masks: tuple[np.ndarray, ...] = ()) -> np.ndarray:
+                  *, masks: tuple[np.ndarray, ...] = (),
+                  prepare_tile: Callable[[np.ndarray, int, int], np.ndarray] | None = None) -> np.ndarray:
     check_tile(tile, halo)
     h, w, _ = source.shape
     core = tile - 2 * halo
@@ -116,6 +118,8 @@ def predict_tiled(model: nn.Module, source: np.ndarray, device: torch.device, ti
             sy, sx = max(0, y - halo), max(0, x - halo)
             ey, ex = min(h, y - halo + tile), min(w, x - halo + tile)
             patch = source[sy:ey, sx:ex]
+            if prepare_tile is not None:
+                patch = prepare_tile(patch, sy, sx)
             if masks:
                 # Assemble only this tile, not another H×W copy of RGB and all masks.
                 planes = [mask[sy:ey, sx:ex, None] for mask in masks]

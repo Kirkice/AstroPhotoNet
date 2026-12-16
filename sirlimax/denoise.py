@@ -11,10 +11,12 @@ from torch.nn import functional as F
 from torch.utils.data import DataLoader
 
 from .data import Patches
-from .images import LUMA
-from .masks import EXPERTS, MASK_VERSION
-from .model import DENOISER, EXPERT, PNG_PREPROCESSING, ResidualUNet
-from .png_data import PngPair, png_field
+from .images import LUMA, read_finished
+from .joint import JOINT, JointRestorer
+from .masks import EXPERTS, MASK_VERSION, read_rgb
+from .model import DENOISER, EXPERT, PNG_PREPROCESSING, ResidualUNet, predict_tiled
+from .png_data import PngPair, SceneInputs, png_field
+from .train_config import png_band
 from .progress import save_progress
 from .training import _save_checkpoint, get_device
 
@@ -22,6 +24,8 @@ from .training import _save_checkpoint, get_device
 def _architecture(task: str) -> str:
     if task == "full":
         return DENOISER
+    if task == "joint":
+        return JOINT
     if task not in EXPERTS:
         raise ValueError(f"unknown train-png task: {task}")
     return EXPERT
@@ -40,12 +44,30 @@ def _checkpoint(path: Path, task: str) -> dict:
     return state
 
 
-def load_denoiser(path: Path, device: torch.device, task: str = "full") -> ResidualUNet:
+def _restorer(width, architecture):
+    return JointRestorer(width) if architecture == JOINT else ResidualUNet(width, architecture)
+
+
+def load_denoiser(path: Path, device: torch.device, task: str = "full") -> torch.nn.Module:
     """Return the raw RGB predictor. Expert residuals still need their fusion mask."""
     state = _checkpoint(path, task)
-    model = ResidualUNet(state["width"], state["architecture"])
+    model = _restorer(state["width"], state["architecture"])
+    model.png_settings = state.get("settings")
+    if task == "joint":
+        model.band_mode = model.png_settings["band_mode"]
     model.load_state_dict(state["weights"])
     return model.to(device).eval()
+
+
+def predict_png(model, source_path: Path, device: torch.device, tile: int, halo: int):
+    if not isinstance(model, JointRestorer):
+        return predict_tiled(model, read_finished(source_path), device, tile, halo)
+    directory = source_path.resolve().parent
+    if directory.name.strip().upper() in {"RGB", "SHO", "L", "NGC7000"} and png_band(directory) != model.band_mode:
+        raise ValueError(f"{directory}: expected {model.band_mode} input for this checkpoint")
+    rgb = read_rgb(source_path)
+    scene = SceneInputs(source_path, rgb)
+    return predict_tiled(model, rgb, device, tile, halo, prepare_tile=scene.crop)
 
 
 def _luma(rgb):
@@ -157,12 +179,40 @@ def _expert_loss(raw, source, target, args):
     return terms
 
 
+def _low_frequency(diff):
+    """RGB bias and slope mismatch on smooth structures, not raw pixel fluctuations."""
+    errors = []
+    # A single block cancels opposite sides of a ramp and cannot measure its slope.
+    limit = min(diff.shape[-2:]) // 2
+    for scale in (min(8, limit), 32, 128):
+        if scale > limit:
+            break
+        coarse = F.avg_pool2d(diff, scale, ceil_mode=True, count_include_pad=False)
+        error = coarse.abs().mean(_DIMS)
+        for axis in (2, 3):
+            if coarse.size(axis) > 1:
+                error = error + 0.5 * coarse.diff(dim=axis).abs().mean(_DIMS)
+        errors.append(error)
+    return sum(errors) / len(errors)
+
+
+def _joint_terms(proposal, target, diff, args, terms):
+    # Penalize excursions before the shoulder, where large corrections still have a gradient.
+    margin = 0.02
+    dark = (target.clamp_max(margin) - proposal).relu()
+    bright = (proposal - target.clamp_min(1 - margin)).relu()
+    clipping = (dark + bright).mean(_DIMS)
+    low_freq = _low_frequency(diff)
+    terms.update(low_freq=low_freq, clipping=clipping)
+    terms["loss"] = terms["loss"] + args.low_freq_weight * low_freq + clipping
+
+
 def _epoch(model, loader, device, args, epoch, optimizer=None):
     training = optimizer is not None
     model.train(training)
-    expert = args.task != "full"
+    expert = args.task in EXPERTS
     bf16 = False
-    if training and expert and device.type == "cuda":
+    if training and args.task != "full" and device.type == "cuda":
         with torch.cuda.device(device):
             bf16 = torch.cuda.is_bf16_supported(including_emulation=False)
     totals = None
@@ -174,20 +224,21 @@ def _epoch(model, loader, device, args, epoch, optimizer=None):
             source, target = source.to(device), target.to(device)
             if training:
                 optimizer.zero_grad(set_to_none=True)
-            if bf16:
-                with torch.autocast("cuda", dtype=torch.bfloat16):
-                    prediction = model(source)
-                prediction = prediction.float()
-            else:
-                prediction = model(source)
+            with torch.autocast("cuda", dtype=torch.bfloat16, enabled=bf16):
+                if args.task == "joint":
+                    prediction, proposal = model(source, return_proposal=True)
+                else:
+                    prediction = model(source).float()
             if expert:
                 terms = _expert_loss(prediction, source, target, args)
-                loss = terms["loss"]
             else:
                 diff = prediction - target
                 y, color, stars = _components(diff, target)
                 loss = y + args.chroma_weight * color + args.star_weight * stars
                 terms = dict(loss=loss, luma=y, chroma=color, star=stars)
+                if args.task == "joint":
+                    _joint_terms(proposal, target, diff, args, terms)
+            loss = terms["loss"]
             if training:
                 loss.mean().backward()
                 optimizer.step()
@@ -237,6 +288,8 @@ def train_png(args) -> None:
     settings = dict(train=[str(p.resolve()) for p in args.train], val=[str(p.resolve()) for p in args.val],
                     width=width, patch=args.patch, val_patches=args.val_patches, seed=args.seed,
                     chroma_weight=args.chroma_weight, star_weight=args.star_weight)
+    if args.task == "joint":
+        settings.update(low_freq_weight=args.low_freq_weight, band_mode=png_band(args.train[0]))
     if previous and previous["settings"] != settings:
         changed = [k for k, v in settings.items() if previous["settings"][k] != v]
         raise ValueError(f"resume settings differ: {', '.join(changed)}")
@@ -251,7 +304,7 @@ def train_png(args) -> None:
     training = DataLoader(crops, batch_size=args.batch)
     validation = DataLoader(Patches(holdout, args.patch, args.val_patches, args.seed, False), batch_size=args.batch)
     torch.manual_seed(args.seed)
-    model = ResidualUNet(width, architecture).to(device)
+    model = _restorer(width, architecture).to(device)
     optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr)
     history = []
     if previous:

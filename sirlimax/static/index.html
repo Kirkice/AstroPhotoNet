@@ -67,7 +67,7 @@
       <p class="error" id="error" role="alert" hidden></p>
       <section id="setup" aria-label="训练工作流">
         <div class="projectbar">
-          <strong>深空图像降噪</strong><span class="divider">/</span><span>PNG · Residual U-Net</span>
+          <strong>深空图像降噪</strong><span class="divider">/</span><span>PNG · <span id="architecture"></span></span>
           <button id="reset" title="恢复默认参数和数据集">
             <svg><use href="#restart" /></svg>重置参数
           </button>
@@ -115,7 +115,7 @@
                 <svg><use href="#chip" /></svg>模型与损失 <small>03</small>
               </h2>
               <div class="ports">
-                <span>Residual U-Net</span><span>模型<i id="modelOut"></i></span>
+                <span id="modelType"></span><span>模型<i id="modelOut"></i></span>
               </div>
               <div class="body">
                 <label>任务<select name="task" aria-label="训练任务" aria-describedby="taskHint"></select></label>
@@ -237,7 +237,7 @@
           <button class="close" aria-label="关闭图层融合">×</button>
         </div>
         <p id="fusionHelp">
-          从 light.png 生成软蒙版。请选择与输入同为 RGB 或同为 SHO 的实验，使用各自的 best.pt。强度为零时保留原图。
+          从 light.png 生成软蒙版。这里只列出单独训练的专家，不含联合模型。请选择与输入同为 RGB 或同为 SHO 的 best.pt。强度为零时保留原图。
         </p>
         <div id="fusionExperts" hidden></div>
         <div class="row fusionActions">

@@ -6,8 +6,9 @@ from pathlib import Path
 import torch
 
 from .data import prepare_pair
-from .images import PREPROCESSING, preprocess, read_finished, read_linear, write_finished
-from .denoise import load_denoiser, train_png
+from .images import PREPROCESSING, preprocess, read_linear, write_finished
+from .denoise import load_denoiser, predict_png, train_png
+from .evaluation import evaluate
 from .model import check_tile, load_model, predict_tiled
 from .masks import EXPERTS, load_masks
 from .postprocess import POSTPROCESSING, coverage_feather, protect_compact_sources
@@ -66,9 +67,8 @@ def _denoise(args) -> None:
         raise ValueError("choose an output different from the input image")
     device = get_device(args.device)
     print(f"Denoising on {device}", file=sys.stderr)
-    model = load_denoiser(args.checkpoint, device)
-    source = read_finished(args.source)
-    result = predict_tiled(model, source, device, args.tile, args.halo)
+    model = load_denoiser(args.checkpoint, device, task=args.task)
+    result = predict_png(model, args.source, device, args.tile, args.halo)
     write_finished(args.output, result)
 
 
@@ -167,10 +167,20 @@ def main() -> None:
     denoise = cmds.add_parser("denoise", help="restore a stretched RGB image with a train-png checkpoint")
     denoise.add_argument("--source", type=Path, required=True)
     denoise.add_argument("--checkpoint", type=Path, required=True)
+    denoise.add_argument("--task", choices=("full", "joint"), default="full")
     denoise.add_argument("--output", type=Path, required=True)
     denoise.add_argument("--device", default="auto")
     _tile_flags(denoise)
     denoise.set_defaults(run_command=_denoise)
+
+    evaluate_png = cmds.add_parser("evaluate-png", help="compare full test fields with the light baseline")
+    evaluate_png.add_argument("--pairs", type=Path, required=True, nargs="+")
+    evaluate_png.add_argument("--checkpoint", type=Path, required=True)
+    evaluate_png.add_argument("--task", choices=("full", "joint"), default="joint")
+    evaluate_png.add_argument("--output", type=Path, required=True)
+    evaluate_png.add_argument("--device", default="auto")
+    _tile_flags(evaluate_png)
+    evaluate_png.set_defaults(run_command=evaluate)
 
     infer = cmds.add_parser("infer", help="enhance a linear FITS and save lossless 16-bit sRGB")
     infer.add_argument("--source", type=Path, required=True)

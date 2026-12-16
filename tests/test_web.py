@@ -1,7 +1,9 @@
 import json
+import shutil
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 from urllib.parse import parse_qsl, urlsplit
 
 import cv2
@@ -78,8 +80,40 @@ class DashboardTests(unittest.TestCase):
         meta = self.app.directory / 'old.json'
         options = self.app.options.copy()
         del options['task']
+        del options['low_freq_weight']
         meta.write_text(json.dumps(dict(name='old', started=1, status='done', options=options)))
-        self.assertEqual(self.app.state('old')['job']['options']['task'], 'full')
+        self.assertEqual(self.app.state('old')['job']['options'], self.app.options)
+
+    def test_joint_project_pairs_are_scoped_and_not_individual_experts(self):
+        data = self.app.root
+        root = data.parent
+        for name in ('m8_t1p1', 'rosette_p1', 'lbn777', 'ngc7000', 'unrelated'):
+            shutil.copytree(data / 'B', root / name)
+        config = root / 'joint.toml'
+        config.write_text('task="joint"\ntrain=["m8_t1p1","rosette_p1"]\nval=["data/B"]\n'
+                          'run="runs/joint"\ndevice="cpu"\npatch=16\nwidth=4\nsteps=1\nbatch=1\nepochs=1\n')
+        custom = Dashboard(config, data, root / 'runs')
+        self.addCleanup(custom.shutdown)
+        self.assertNotIn('m8_t1p1', custom.pairs)
+        with patch('sirlimax.web._DEFAULT_ROOT', data):
+            app = Dashboard(config, data, root / 'runs')
+            self.addCleanup(app.shutdown)
+            self.assertEqual({k for k, v in app.roles.items() if v == 'train'}, {'m8_t1p1', 'rosette_p1'})
+            self.assertEqual(app.pairs['ngc7000']['mode'], 'SHO')
+            self.assertEqual(app.pairs['lbn777']['mode'], 'RGB')
+            self.assertEqual(app.image(dict(pair='lbn777', kind='truth'))[1], 'image/jpeg')
+            for key in ('unrelated', '../m8_t1p1'):
+                with self.assertRaises(ValueError):
+                    app.image(dict(pair=key, kind='light'))
+            with self.assertRaises(ValueError):
+                app.start(dict(name='mixed', options=app.options, roles=dict(app.roles, ngc7000='val')))
+            app.start(dict(name='joint', options=app.options, roles=app.roles))
+            if process := app.process:
+                process.wait(timeout=30)
+            state = app.state('joint')
+            self.assertEqual(state['job']['status'], 'done', state['logs'])
+            self.assertTrue(state['resume'])
+            self.assertEqual(app.experts(), {'sky': [], 'stars': [], 'nebula': []})
 
     def test_expert_run_selection_and_lossless_fusion_download(self):
         app = self.app
