@@ -3,3 +3,4 @@ res/m8_t1p1/*.png filter=lfs diff=lfs merge=lfs -text
 res/rosette_p1/*.png filter=lfs diff=lfs merge=lfs -text
 res/ngc7000/*.png filter=lfs diff=lfs merge=lfs -text
 res/denoise/**/*.png filter=lfs diff=lfs merge=lfs -text
+res/seestar/**/*.png filter=lfs diff=lfs merge=lfs -text
