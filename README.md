@@ -4,6 +4,16 @@
 
 如果输入是线性叠加 FITS，请走 [M15 流程](#用-m15-跑通流程)，使用 `prepare`、`train` 和 `infer`。两条流程的权重不能互换。输出用于观看，不是测光数据，也不替代暗场、平场校准和亮场叠加。请保留原始线性数据。
 
+## 使用已发布的 V4 模型
+
+[`models/joint-asinh-v4-191.pt`](models/joint-asinh-v4-191.pt) 是第 191 轮的 RGB 联合模型，按 M78 验证损失选出。安装依赖后即可推理，无需下载训练集或准备参考图。把 `light.png` 换成自己的 8/16 位 RGB 叠加图：
+
+```powershell
+python -m sirlimax denoise --task joint --checkpoint models/joint-asinh-v4-191.pt --source light.png --output output/result.png
+```
+
+检查点保留 AdamW 状态、训练历史和原实验的绝对数据路径。推理不依赖这些路径；`train-png --resume` 会校验路径和训练配置。效果与限制见 [V4 与 V3 的实测对比](#v4-与-v3-的实测对比)。
+
 ## 本机训练工作台
 
 按[安装与 GPU 加速](#安装与-gpu-加速)配置 Python 环境。使用仓库内的训练集时，先安装 Git LFS，激活虚拟环境后在仓库根目录运行：
@@ -69,7 +79,7 @@ v1、v2、v3 权重可直接按各自原架构推理。首次续训到 v4 时，
 
 V4 在四张图中有三张优于 V3，但第一组 Seestar 的星点轮廓误差上升，Moana M45 与 LBN 777 的原图仍比两个模型更接近参考图。验证集只有 M78，四张留出图也只覆盖两个天区。选用权重时请同时检查暗部渐变、星点和背景色，不要只看验证损失。
 
-这些数值来自本地实验，仓库不含第 164、191 或 194 轮权重。有对应 V3 检查点且数据路径与原实验一致时，可在新目录续训：
+仓库仅发布这次实验的第 191 轮权重，不含第 164 或 194 轮权重。有对应 V3 检查点且数据路径与原实验一致时，可在新目录续训：
 
 ```powershell
 python -m sirlimax train-png --config configs/joint.toml --resume runs/joint-wavelet-164/best.pt --run runs/joint-asinh-194 --epochs 30 --lr 0.00005 --patience 0 --device cuda
