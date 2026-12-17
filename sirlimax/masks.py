@@ -8,13 +8,14 @@ import cv2
 import numpy as np
 
 from .decomposition import decompose
+from .images import read_cv, write_cv
 
 EXPERTS = ("sky", "nebula", "stars")
 MASK_VERSION = "decompose-v1"
 
 
 def read_rgb(path: Path) -> np.ndarray:
-    image = cv2.imread(str(path), cv2.IMREAD_UNCHANGED)
+    image = read_cv(path)
     if image is None or image.ndim != 3 or image.shape[2] != 3 or image.dtype not in (np.uint8, np.uint16):
         raise ValueError(f"{path}: expected a three-channel 8/16-bit RGB PNG")
     return image[..., ::-1]
@@ -32,7 +33,7 @@ def _cached(directory: Path, source: dict) -> dict[str, np.ndarray] | None:
         path = directory / f"{task}.png"
         if not path.is_file():
             return None
-        mask = cv2.imread(str(path), cv2.IMREAD_UNCHANGED)
+        mask = read_cv(path)
         if (mask is None or mask.dtype != np.uint16 or list(mask.shape) != source["shape"]
                 or hashlib.sha256(mask).hexdigest() != info.get(task)):
             return None
@@ -75,8 +76,7 @@ def load_masks(path: Path, *, refresh: bool = False, rgb: np.ndarray | None = No
         info = {"source": source}
         for task, mask in masks.items():
             file = stage / f"{task}.png"
-            if not cv2.imwrite(str(file), mask, [cv2.IMWRITE_PNG_COMPRESSION, 1]):
-                raise OSError(f"could not write {file}")
+            write_cv(file, mask, [cv2.IMWRITE_PNG_COMPRESSION, 1])
             info[task] = hashlib.sha256(mask).hexdigest()
         manifest = stage / "manifest.json"
         manifest.write_text(json.dumps(info) + "\n", encoding="utf-8")

@@ -1,3 +1,4 @@
+import os
 from pathlib import Path
 
 import astroalign
@@ -18,8 +19,27 @@ def read_linear(path: Path) -> np.ndarray:
     raise ValueError(f"{path}: expected a mono FITS image or an RGB FITS cube with shape (3, H, W)")
 
 
+def read_cv(path: Path, flags: int = cv2.IMREAD_UNCHANGED):
+    # Windows OpenCV builds may pass UTF-8 filenames to a narrow C runtime.
+    if os.name == "nt" and not str(path).isascii():
+        data = np.fromfile(path, dtype=np.uint8)
+        return cv2.imdecode(data, flags) if data.size else None
+    return cv2.imread(str(path), flags)
+
+
+def write_cv(path: Path, image: np.ndarray, params=()):
+    if os.name == "nt" and not str(path).isascii():
+        ok, encoded = cv2.imencode(path.suffix, image, params)
+        if ok:
+            encoded.tofile(path)
+            return
+    elif cv2.imwrite(str(path), image, params):
+        return
+    raise OSError(f"could not write {path}")
+
+
 def read_finished(path: Path) -> np.ndarray:
-    data = cv2.imread(str(path), cv2.IMREAD_UNCHANGED)
+    data = read_cv(path)
     if data is None or data.ndim != 3 or data.shape[2] != 3 or data.dtype not in (np.uint8, np.uint16):
         raise ValueError(f"{path}: expected a three-channel 8/16-bit RGB image in sRGB color space")
     return cv2.cvtColor(data, cv2.COLOR_BGR2RGB).astype(np.float32) / np.iinfo(data.dtype).max
@@ -30,8 +50,7 @@ def write_finished(path: Path, rgb: np.ndarray) -> None:
         raise ValueError("output must be a lossless .png, .tif or .tiff")
     path.parent.mkdir(parents=True, exist_ok=True)
     bgr = np.rint(np.clip(rgb[..., ::-1], 0, 1) * 65535).astype(np.uint16)
-    if not cv2.imwrite(str(path), bgr):
-        raise OSError(f"could not write {path}")
+    write_cv(path, bgr)
 
 
 def downsize(img: np.ndarray, max_side: int) -> np.ndarray:

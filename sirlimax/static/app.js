@@ -12,6 +12,8 @@ const labels = {
   chroma_weight: '色度权重',
   star_weight: '星点权重',
   low_freq_weight: '低频损失权重',
+  wavelet_weight: '小波损失权重',
+  tone_weight: '全图色调权重',
   patience: '早停耐心轮数',
   seed: '随机种子',
 };
@@ -374,7 +376,7 @@ function gallery() {
 }
 function update() {
   const count = { train: 0, val: 0, off: 0 },
-    fields = new Set(),
+    fields = new Map(),
     modes = new Set();
   let duplicate = false,
     visible = 0;
@@ -392,8 +394,8 @@ function update() {
     }
     if (role !== 'off') {
       const field = catalog.pairs.find((p) => p.id === id).field;
-      if (fields.has(field)) duplicate = true;
-      fields.add(field);
+      if (fields.has(field) && fields.get(field) !== role) duplicate = true;
+      fields.set(field, role);
       modes.add(mode);
     }
   }
@@ -403,7 +405,7 @@ function update() {
   let problem = '';
   if (layered && modes.has('L')) problem = '分层训练不支持亮度图像，请排除 L 数据。';
   else if (layered && modes.size > 1) problem = '分层训练不能混用 RGB 和 SHO，请只选一种。';
-  else if (duplicate) problem = '同一天体只选一组，避免跨集泄漏。';
+  else if (duplicate) problem = '同一天区不能同时用于训练和验证。';
   else if (!count.train || !count.val) problem = '至少选择一组训练数据和一组验证数据。';
   $('hint').textContent = problem || (modes.size > 1 ? '当前混合了 RGB 和 SHO，建议分开训练。' : '');
   const active = state?.active;
@@ -436,14 +438,14 @@ function inputs() {
     else {
       input.type = 'number';
       input.required = true;
-      const continuous = ['lr', 'star_weight', 'chroma_weight', 'low_freq_weight'].includes(key);
+      const continuous = key === 'lr' || key.endsWith('_weight');
       input.min = continuous || ['seed', 'patience'].includes(key) ? 0 : key === 'patch' ? 8 : 1;
       input.step = continuous ? 'any' : key === 'patch' ? 8 : 1;
     }
     label.append(input);
     const panel = ['patch', 'batch', 'seed', 'val_patches'].includes(key)
       ? 'crops'
-      : ['width', 'chroma_weight', 'star_weight', 'low_freq_weight'].includes(key)
+      : key === 'width' || key.endsWith('_weight')
         ? 'modelFields'
         : 'fields';
     $(panel).append(label);
@@ -463,11 +465,14 @@ function taskInfo() {
   const task = form.elements.task.value;
   $('taskHint').textContent = tasks[task].hint;
   const joint = task === 'joint';
-  $('architecture').textContent = $('modelType').textContent = joint ? 'NAF U-Net + 全局上下文' : 'Residual U-Net';
-  $('modelIO').textContent = joint ? 'RGB + 蒙版 + 上下文 → RGB' : task === 'full' ? 'RGB → RGB' : 'RGB + 软蒙版 → RGB';
-  const weight = form.elements.low_freq_weight;
-  weight.disabled = weight.parentElement.hidden = !joint;
-  if (!joint) weight.value = catalog.options.low_freq_weight;
+  $('architecture').textContent = $('modelType').textContent = joint ? 'NAF U-Net + 小波 + Asinh' : 'Residual U-Net';
+  $('modelIO').textContent = joint ? '15 通道 → RGB' : task === 'full' ? 'RGB → RGB' : 'RGB + 软蒙版 → RGB';
+  $('modelIO').title = joint ? 'RGB + 12 通道先验，整幅原图的缩略图控制黑场、曝光、Asinh 拉伸、饱和度与色偏' : '';
+  for (const key of ['low_freq_weight', 'wavelet_weight', 'tone_weight']) {
+    const weight = form.elements[key];
+    weight.disabled = weight.parentElement.hidden = !joint;
+    if (!joint) weight.value = catalog.options[key];
+  }
 }
 form.elements.task.onchange = () => {
   if (form.elements.task.value === 'joint') {
@@ -743,7 +748,12 @@ function render() {
   $('progress').value = (current + (inStep ? (stage === 'train' ? step / steps : 1) : 0)) / total;
   $('percent').textContent = `${($('progress').value * 100).toFixed(1)}%`;
   $('validation').textContent = Object.keys(job.roles).find((k) => job.roles[k] === 'val') || '';
-  const best = records.reduce((b, r) => (!b || r.val_loss < b.val_loss ? r : b), null);
+  const best = records.reduce((b, r) => {
+    if (latest?.val_tone != null && r.val_tone == null) return b;
+    if (latest?.val_wavelet != null && r.val_wavelet == null) return b;
+    if (latest?.val_psf != null && r.val_psf == null) return b;
+    return !b || r.val_loss < b.val_loss ? r : b;
+  }, null);
   const stats = [
     ['训练损失', latest?.train_loss],
     ['验证损失', latest?.val_loss],
@@ -959,7 +969,7 @@ function initGraph() {
   viewport.addEventListener(
     'wheel',
     (e) => {
-      if (compact.matches) return;
+      if (compact.matches || e.target.closest('#pairGrid')) return;
       e.preventDefault();
       const box = viewport.getBoundingClientRect();
       zoom(view.scale * Math.exp(-e.deltaY * 0.0015), e.clientX - box.left, e.clientY - box.top);

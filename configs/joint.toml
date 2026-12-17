@@ -1,16 +1,5 @@
-# RGB only. Reserve M45/RGB and lbn777 for evaluate-png, not model selection.
 task = "joint"
-train = [
-  "../res/denoise/WizardNebula",
-  "../res/denoise/TheWing/RGB",
-  "../res/denoise/M27/RGB",
-  "../res/denoise/M16/RGB",
-  "../res/denoise/M20/RGB",
-  # Same-exposure calibration pairs, not short-to-long exposures.
-  "../res/m8_t1p1",
-  "../res/rosette_p1",
-]
-val = ["../res/denoise/M78"]
+split = "rgb.toml"
 run = "../runs/joint-rgb"
 width = 32
 patch = 512
@@ -23,5 +12,7 @@ lr = 0.0001
 chroma_weight = 1.0
 star_weight = 0.2
 low_freq_weight = 0.5
+wavelet_weight = 0.25
+tone_weight = 0.2
 patience = 15
 device = "auto"

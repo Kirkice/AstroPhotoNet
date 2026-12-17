@@ -12,12 +12,15 @@ from torch.utils.data import DataLoader
 
 from .data import Patches
 from .images import LUMA, read_finished
-from .joint import JOINT, JointRestorer
+from .joint import ASTRO_JOINT, JOINT, JOINT_VERSIONS, LEGACY_JOINT, JointRestorer, render_frame
 from .masks import EXPERTS, MASK_VERSION, read_rgb
 from .model import DENOISER, EXPERT, PNG_PREPROCESSING, ResidualUNet, predict_tiled
-from .png_data import PngPair, SceneInputs, png_field
+from .png_data import PngPair, SceneInputs, png_field, tone_thumbnail
+from .psf import psf_loss
+from .tone import apply_tone
 from .train_config import png_band
 from .progress import save_progress
+from .wavelet import band_errors
 from .training import _save_checkpoint, get_device
 
 
@@ -37,7 +40,8 @@ def _checkpoint(path: Path, task: str) -> dict:
     saved_task = state.get("task", "full")
     if saved_task != task:
         raise ValueError(f"checkpoint task is {saved_task}, expected {task}")
-    if state.get("architecture") != architecture or state.get("preprocessing") != PNG_PREPROCESSING:
+    supported = JOINT_VERSIONS if task == "joint" else (architecture,)
+    if state.get("architecture") not in supported or state.get("preprocessing") != PNG_PREPROCESSING:
         raise ValueError(f"expected a train-png {task} checkpoint with matching architecture and preprocessing")
     if task != "full" and state.get("mask_version") != MASK_VERSION:
         raise ValueError("checkpoint mask version does not match this runtime")
@@ -45,7 +49,9 @@ def _checkpoint(path: Path, task: str) -> dict:
 
 
 def _restorer(width, architecture):
-    return JointRestorer(width) if architecture == JOINT else ResidualUNet(width, architecture)
+    if architecture in JOINT_VERSIONS:
+        return JointRestorer(width, architecture=architecture)
+    return ResidualUNet(width, architecture)
 
 
 def load_denoiser(path: Path, device: torch.device, task: str = "full") -> torch.nn.Module:
@@ -59,6 +65,7 @@ def load_denoiser(path: Path, device: torch.device, task: str = "full") -> torch
     return model.to(device).eval()
 
 
+@torch.inference_mode()
 def predict_png(model, source_path: Path, device: torch.device, tile: int, halo: int):
     if not isinstance(model, JointRestorer):
         return predict_tiled(model, read_finished(source_path), device, tile, halo)
@@ -66,8 +73,10 @@ def predict_png(model, source_path: Path, device: torch.device, tile: int, halo:
     if directory.name.strip().upper() in {"RGB", "SHO", "L", "NGC7000"} and png_band(directory) != model.band_mode:
         raise ValueError(f"{directory}: expected {model.band_mode} input for this checkpoint")
     rgb = read_rgb(source_path)
-    scene = SceneInputs(source_path, rgb)
-    return predict_tiled(model, rgb, device, tile, halo, prepare_tile=scene.crop)
+    scene = SceneInputs(source_path, rgb, astro=model.astro is not None)
+    delta = predict_tiled(model.correction, rgb, device, tile, halo, prepare_tile=scene.crop)
+    controls = model.tone(tone_thumbnail(rgb)[None].to(device)) if model.tone is not None else None
+    return render_frame(rgb, delta, device, controls=controls)
 
 
 def _luma(rgb):
@@ -238,6 +247,18 @@ def _low_frequency(diff):
     return sum(errors) / len(errors)
 
 
+def _transition_error(diff, target):
+    """RMS slope mismatch emphasizes rare false edges in otherwise smooth RGB regions."""
+    error = F.avg_pool2d(diff, 4)
+    reference = F.avg_pool2d(target, 4)
+    total = 0
+    for axis in (2, 3):
+        slope = reference.diff(dim=axis)
+        smooth = 1 / (1 + (slope / 0.015).square())
+        total = total + (smooth * error.diff(dim=axis).square()).mean(_DIMS)
+    return (0.5 * total + 1e-8).sqrt() - 1e-4
+
+
 def _joint_terms(proposal, target, diff, args, terms):
     # Penalize excursions before the shoulder, where large corrections still have a gradient.
     margin = 0.02
@@ -245,8 +266,9 @@ def _joint_terms(proposal, target, diff, args, terms):
     bright = (proposal - target.clamp_min(1 - margin)).relu()
     clipping = (dark + bright).mean(_DIMS)
     low_freq = _low_frequency(diff)
-    terms.update(low_freq=low_freq, clipping=clipping)
-    terms["loss"] = terms["loss"] + args.low_freq_weight * low_freq + clipping
+    transition = _transition_error(diff, target)
+    terms.update(low_freq=low_freq, clipping=clipping, transition=transition)
+    terms["loss"] = terms["loss"] + args.low_freq_weight * (low_freq + transition) + clipping
 
 
 def _epoch(model, loader, device, args, epoch, optimizer=None):
@@ -262,13 +284,18 @@ def _epoch(model, loader, device, args, epoch, optimizer=None):
     with torch.set_grad_enabled(training):
         report = os.environ.get("SIRLIMAX_PROGRESS") == "1"
         last_update = 0
-        for step, (source, target, _) in enumerate(loader, 1):
+        for step, (source, target, auxiliary) in enumerate(loader, 1):
             source, target = source.to(device), target.to(device)
             if training:
                 optimizer.zero_grad(set_to_none=True)
+            if args.task == "joint":
+                thumb, reference = (image.to(device) for image in auxiliary)
+                controls = model.tone(thumb) if model.tone is not None else None
+                mapped = apply_tone(thumb, controls) if controls is not None else thumb
+                tone_error = (mapped - reference).abs().mean(_DIMS)
             with torch.autocast("cuda", dtype=torch.bfloat16, enabled=bf16):
                 if args.task == "joint":
-                    prediction, proposal = model(source, return_proposal=True)
+                    prediction, proposal = model(source, controls=controls, return_proposal=True)
                 else:
                     prediction = model(source).float()
             if expert:
@@ -279,14 +306,20 @@ def _epoch(model, loader, device, args, epoch, optimizer=None):
                     y_error, color = _color_errors(diff)
                     y = y_error.abs().mean(_DIMS)
                     shape, aperture = _joint_stars(y_error, target, source[:, 5:6])
-                    stars = 0.5 * (shape + aperture)
+                    psf = psf_loss(prediction, target, source[:, 14:15])
+                    stars = 0.5 * (shape + aperture) + psf
                 else:
                     y, color, stars = _components(diff, target)
                 loss = y + args.chroma_weight * color + args.star_weight * stars
                 terms = dict(loss=loss, luma=y, chroma=color, star=stars)
                 if args.task == "joint":
-                    terms.update(star_shape=shape, star_aperture=aperture)
+                    terms.update(star_shape=shape, star_aperture=aperture, psf=psf)
                     _joint_terms(proposal, target, diff, args, terms)
+                    fine, diffuse, base = band_errors(y_error)
+                    wavelet = fine + diffuse + base
+                    terms.update(wavelet=wavelet, fine=fine, diffuse=diffuse, base=base)
+                    terms["tone"] = tone_error
+                    terms["loss"] = terms["loss"] + args.wavelet_weight * wavelet + args.tone_weight * tone_error
             loss = terms["loss"]
             if training:
                 loss.mean().backward()
@@ -338,7 +371,12 @@ def train_png(args) -> None:
                     width=width, patch=args.patch, val_patches=args.val_patches, seed=args.seed,
                     chroma_weight=args.chroma_weight, star_weight=args.star_weight)
     if args.task == "joint":
-        settings.update(low_freq_weight=args.low_freq_weight, band_mode=png_band(args.train[0]))
+        settings.update(low_freq_weight=args.low_freq_weight, wavelet_weight=args.wavelet_weight, tone_weight=args.tone_weight,
+                        band_mode=png_band(args.train[0]))
+        if previous and previous["architecture"] in (LEGACY_JOINT, ASTRO_JOINT):
+            previous["settings"]["wavelet_weight"] = args.wavelet_weight
+        if previous and previous["architecture"] != JOINT:
+            previous["settings"]["tone_weight"] = args.tone_weight
     if previous and previous["settings"] != settings:
         changed = [k for k, v in settings.items() if previous["settings"][k] != v]
         raise ValueError(f"resume settings differ: {', '.join(changed)}")
@@ -357,6 +395,15 @@ def train_png(args) -> None:
     optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr)
     history = []
     if previous:
+        if args.task == "joint" and previous["architecture"] != JOINT:
+            # Each generation appends a module. Install only those absent in
+            # the saved generation; keep strict checks and AdamW order for the rest.
+            params = previous["optimizer"]["param_groups"][0]["params"]
+            start = JOINT_VERSIONS.index(previous["architecture"])
+            for module in ("astro", "wavelet", "tone")[start:]:
+                for name, parameter in getattr(model, module).named_parameters():
+                    previous["weights"][f"{module}.{name}"] = parameter.detach()
+                    params.append(len(params))
         model.load_state_dict(previous["weights"])
         optimizer.load_state_dict(previous["optimizer"])
         if args.override_lr:
@@ -364,13 +411,13 @@ def train_png(args) -> None:
                 group["lr"] = args.lr
         history = previous["history"]
         del previous
-    # Retain epoch numbering and AdamW state from contrast-only checkpoints,
+    # Retain epoch numbering and AdamW state from older joint checkpoints,
     # but never select best.pt or early-stop against a different objective.
     comparable = history
     if args.task == "joint" and history:
-        comparable = (row for row in history if "val_star_aperture" in row)
-        if "val_star_aperture" not in history[-1]:
-            print("New joint star loss: restarting validation ranking and patience", file=sys.stderr)
+        comparable = (row for row in history if "val_tone" in row)
+        if "val_tone" not in history[-1]:
+            print("New global tone objective: restarting validation ranking and patience", file=sys.stderr)
     best = min(comparable, key=lambda r: r["val_loss"], default=None)
     if best:
         best_path = args.resume if best == history[-1] else args.resume.parent / "best.pt"

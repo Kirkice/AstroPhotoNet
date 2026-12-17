@@ -20,11 +20,12 @@ from uuid import uuid4
 import cv2
 import torch
 
+from .images import read_cv
 from .layers import analyze, png_bytes
 from .fusion import fuse_image
 from .masks import EXPERTS, MASK_VERSION
 from .model import EXPERT, PNG_PREPROCESSING
-from .png_data import png_field
+from .png_data import SEESTAR_NAME, png_field
 from .train_config import _PNG_OPTIONS, png_band, resolve_training_args, validate_png_task
 from .training import get_device
 
@@ -47,7 +48,7 @@ def image_info(path):
 def _pair_folder(root, key):
     # Only the project catalog has flat sibling pairs. Never grant access
     # to the entire parent directory, even through a linked folder or file.
-    sibling = root == _DEFAULT_ROOT and key in _SIBLINGS
+    sibling = root == _DEFAULT_ROOT and (key in _SIBLINGS or SEESTAR_NAME.fullmatch(key))
     folder = (root.parent if sibling else root) / key
     boundary = folder if sibling else root
     for name in ('light.png', 'truth.png'):
@@ -62,6 +63,7 @@ def discover(root):
     keys = {source.parent.relative_to(root).as_posix() for source in root.rglob('light.png')}
     if root == _DEFAULT_ROOT:
         keys.update(_SIBLINGS)
+        keys.update(p.name for p in root.parent.iterdir() if SEESTAR_NAME.fullmatch(p.name))
     for key in sorted(keys):
         try:
             folder = _pair_folder(root, key)
@@ -82,7 +84,7 @@ def discover(root):
 @lru_cache(maxsize=64)
 def thumbnail(path, mtime):
     with DECODE:
-        image = cv2.imread(str(path), cv2.IMREAD_REDUCED_COLOR_8)
+        image = read_cv(path, cv2.IMREAD_REDUCED_COLOR_8)
         if image is None:
             raise ValueError('图片读取失败')
         ok, buf = cv2.imencode('.jpg', image, [cv2.IMWRITE_JPEG_QUALITY, 90])
@@ -196,7 +198,8 @@ class Dashboard:
         self._run(name)
         data = json.loads(self._meta(name).read_text(encoding='utf-8'))
         data['options'].setdefault('task', 'full')
-        data['options'].setdefault('low_freq_weight', _PNG_OPTIONS['low_freq_weight'][0])
+        for key in ('low_freq_weight', 'wavelet_weight', 'tone_weight'):
+            data['options'].setdefault(key, _PNG_OPTIONS[key][0])
         if data['status'] in ('running', 'stopping') and data != self.active:
             data['status'] = 'interrupted'
         return data
@@ -251,7 +254,7 @@ class Dashboard:
             if options['lr'] == 0 or options['patch'] % 8:
                 raise ValueError('学习率必须为正，裁块边长必须为 8 的倍数')
             groups = {'train': [], 'val': []}
-            fields = set()
+            fields = {}
             for key, role in roles.items():
                 if role == 'off':
                     continue
@@ -260,9 +263,8 @@ class Dashboard:
                     raise ValueError(f'不可用的数据：{key}')
                 if min(pair['height'], pair['width']) < options['patch']:
                     raise ValueError(f'{key} 小于裁块尺寸')
-                if pair['field'] in fields:
-                    raise ValueError('同一天体只能选择一组，避免训练与验证泄漏')
-                fields.add(pair['field'])
+                if fields.setdefault(pair['field'], role) != role:
+                    raise ValueError('同一天区不能同时用于训练和验证')
                 groups[role].append(str(_pair_folder(self.root, key)))
             if not all(groups.values()):
                 raise ValueError('请至少选择一个训练天体和一个验证天体')

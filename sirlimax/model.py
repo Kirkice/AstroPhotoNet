@@ -106,13 +106,12 @@ def check_tile(tile: int, halo: int) -> None:
 
 
 @torch.inference_mode()
-def predict_tiled(model: nn.Module, source: np.ndarray, device: torch.device, tile: int, halo: int,
+def predict_tiled(model: Callable[[torch.Tensor], torch.Tensor], source: np.ndarray, device: torch.device, tile: int, halo: int,
                   *, masks: tuple[np.ndarray, ...] = (),
                   prepare_tile: Callable[[np.ndarray, int, int], np.ndarray] | None = None) -> np.ndarray:
     check_tile(tile, halo)
     h, w, _ = source.shape
     core = tile - 2 * halo
-    result = np.empty((h, w, 3), dtype=np.float32)
     for y in range(0, h, core):
         for x in range(0, w, core):
             sy, sx = max(0, y - halo), max(0, x - halo)
@@ -130,6 +129,8 @@ def predict_tiled(model: nn.Module, source: np.ndarray, device: torch.device, ti
                 patch = np.pad(patch, ((top, bottom), (left, right), (0, 0)), mode="edge")
             tensor = torch.from_numpy(np.ascontiguousarray(patch.transpose(2, 0, 1))).unsqueeze(0).to(device)
             pred = model(tensor)[0].permute(1, 2, 0)
+            if y == 0 and x == 0:
+                result = np.empty((h, w, pred.shape[-1]), dtype=np.float32)
             hh, ww = min(core, h - y), min(core, w - x)
             result[y:y + hh, x:x + ww] = pred[halo:halo + hh, halo:halo + ww].cpu().numpy()
     return result

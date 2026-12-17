@@ -5,13 +5,13 @@ import cv2
 import numpy as np
 
 from .decomposition import decompose
-from .images import downsize
+from .images import downsize, read_cv
 
 ERROR_GAIN = 1_000_000
 
 
 def analyze(path: Path, max_side: int | None = None):
-    raw = cv2.imread(str(path), cv2.IMREAD_UNCHANGED)
+    raw = read_cv(path)
     if (raw is None or raw.dtype not in (np.uint8, np.uint16)
             or (raw.ndim != 2 and raw.shape[2] != 3)):
         raise ValueError(f'{path}: expected an 8/16-bit RGB or grayscale image')

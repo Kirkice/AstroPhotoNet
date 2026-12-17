@@ -81,8 +81,34 @@ class DashboardTests(unittest.TestCase):
         options = self.app.options.copy()
         del options['task']
         del options['low_freq_weight']
+        del options['wavelet_weight']
+        del options['tone_weight']
         meta.write_text(json.dumps(dict(name='old', started=1, status='done', options=options)))
         self.assertEqual(self.app.state('old')['job']['options'], self.app.options)
+
+    def test_seestar_split_keeps_captures_together_and_decodes_unicode_paths(self):
+        data = self.app.root
+        root = data.parent
+        names = ('M42 猎户座大星云', 'M42 猎户座大星云 IMG_8559')
+        for name in names:
+            shutil.copytree(data / 'B', root / name)
+        split = root / 'pairs.toml'
+        split.write_text(f'train={json.dumps(names, ensure_ascii=False)}\nval=["data/B"]\n', encoding='utf-8')
+        cfg = data / 'joint.toml'
+        cfg.write_text('split="../pairs.toml"\ntask="joint"\nrun="../runs/sky"\ndevice="cpu"\n'
+                       'patch=16\nwidth=4\nsteps=1\nbatch=1\nepochs=1\n')
+        with patch('sirlimax.web._DEFAULT_ROOT', data):
+            app = Dashboard(cfg, data, root / 'runs')
+            self.addCleanup(app.shutdown)
+            self.assertEqual({k for k, role in app.roles.items() if role == 'train'}, set(names))
+            self.assertEqual(app.image(dict(pair=names[0], kind='light'))[1], 'image/jpeg')
+            with self.assertRaisesRegex(ValueError, '同一天区'):
+                app.start(dict(name='leak', options=app.options, roles={names[0]: 'train', names[1]: 'val'}))
+            app.start(dict(name='seestar', options=app.options, roles=app.roles))
+            if process := app.process:
+                process.wait(timeout=30)
+            state = app.state('seestar')
+            self.assertEqual(state['job']['status'], 'done', state['logs'])
 
     def test_joint_project_pairs_are_scoped_and_not_individual_experts(self):
         data = self.app.root

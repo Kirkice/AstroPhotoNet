@@ -1,11 +1,74 @@
 """Shared PNG restoration with a learned mixture of sky, nebula and star corrections."""
+import numpy as np
 import torch
 from torch import nn
 from torch.nn import functional as F
 
 from .model import bounded_residual
+from .tone import FrameTone, apply_tone
+from .wavelet import WaveletGains
 
-JOINT = "joint-naf-unet-rgb-priors-context-v1"
+LEGACY_JOINT = "joint-naf-unet-rgb-priors-context-v1"
+ASTRO_JOINT = "joint-naf-unet-rgb-astro-v2"
+WAVELET_JOINT = "joint-naf-unet-rgb-wavelet-v3"
+JOINT = "joint-naf-unet-rgb-tone-v4"
+JOINT_VERSIONS = (LEGACY_JOINT, ASTRO_JOINT, WAVELET_JOINT, JOINT)
+_STEP = 16
+
+
+def _tone_grid(delta):
+    """Overlapping averages form a smooth field, not independent patch exposures."""
+    grid = F.avg_pool2d(delta, _STEP, ceil_mode=True, count_include_pad=False)
+    for _ in range(2):
+        grid = F.avg_pool2d(grid, 15, stride=1, padding=7, count_include_pad=False)
+    return grid
+
+
+def _project(rgb, delta, grid):
+    # The fourth plane is a signed luminance detail change, not a tone estimate.
+    detail = delta[:, 3:4] if delta.size(1) == 4 else 0
+    delta = delta[:, :3]
+    # Smooth the proposed adjustment, never the original stars or nebulosity.
+    tone = F.interpolate(grid, scale_factor=_STEP, mode="bilinear", align_corners=False)
+    tone = tone[..., :rgb.size(2), :rgb.size(3)]
+    # Confine subtraction protection to near-white cores. Applying it to
+    # midtones steepens stellar profiles whenever the background is darkened.
+    tone = tone + (-tone).relu() * rgb.pow(8)
+
+    def highpass(x):
+        return x - F.avg_pool2d(x, 5, stride=1, padding=2, count_include_pad=False)
+
+    # Constrain detail by evidence in the source, not by the learned mask boundary.
+    limit = 0.001 + 0.65 * highpass(rgb).abs()
+    return tone + limit * torch.tanh(highpass(delta) / limit) + detail
+
+
+def _render(rgb, correction):
+    # Reserve 10% of the source slope even deep in the saturation shoulder.
+    bounded = bounded_residual(rgb, correction / 0.9)
+    return torch.lerp(rgb, bounded, 0.9).clamp(0, 1)
+
+
+@torch.inference_mode()
+def render_frame(source: np.ndarray, delta: np.ndarray, device: torch.device, *, controls=None) -> np.ndarray:
+    """Build one tone grid after stitching the raw residuals. Bound GPU memory by rows."""
+    residual = torch.from_numpy(delta).permute(2, 0, 1)[None]
+    grid = _tone_grid(residual[:, :3]).to(device)
+    h, w = source.shape[:2]
+    result = np.empty((h, w, 3), dtype=np.float32)
+    maximum = np.iinfo(source.dtype).max
+    # Align stripes to grid cells and include a cell for interpolation and the 5x5 filter.
+    rows = max(1, 1024 * 1024 // (w * _STEP)) * _STEP
+    for y in range(0, h, rows):
+        start, end = max(y - _STEP, 0), min(y + rows + _STEP, h)
+        rgb = np.divide(source[start:end], maximum, dtype=np.float32, order="C")
+        rgb = torch.from_numpy(rgb).permute(2, 0, 1)[None].to(device)
+        section = grid[:, :, start // _STEP:(end + _STEP - 1) // _STEP]
+        correction = _project(rgb, residual[:, :, start:end].to(device), section)
+        base = rgb if controls is None else apply_tone(rgb, controls)
+        pixels = _render(base, correction)[0, :, y-start:y-start+rows]
+        result[y:y+rows] = pixels.permute(1, 2, 0).cpu().numpy()
+    return result
 
 
 class _GatedResidual(nn.Module):
@@ -54,12 +117,11 @@ def _zero_head(width: int) -> nn.Conv2d:
 
 
 class JointRestorer(nn.Module):
-    """Input: RGB, sky/nebula/star priors, then aligned low-resolution scene RGB."""
+    """Joint RGB restoration with optional astronomy priors and wavelet gains."""
 
-    architecture = JOINT
-
-    def __init__(self, width: int = 32):
+    def __init__(self, width: int = 32, *, architecture: str = JOINT):
         super().__init__()
+        self.architecture = architecture
         self.stem = nn.Sequential(nn.Conv2d(6, width, 3, padding=1), _block(width))
         self.half_res = _down(width, 2 * width)
         self.quarter_res = _down(2 * width, 3 * width)
@@ -74,12 +136,20 @@ class JointRestorer(nn.Module):
             for d in (3, 2, 1)
         )
         self.gate = _zero_head(width)
+        # Append after the v1 parameters to preserve their AdamW parameter order.
+        self.astro = None
+        if architecture != LEGACY_JOINT:
+            self.astro = nn.Conv2d(6, width, 1, bias=False)
+            nn.init.zeros_(self.astro.weight)
+        self.wavelet = WaveletGains(width) if architecture in (WAVELET_JOINT, JOINT) else None
+        self.tone = FrameTone() if architecture == JOINT else None
 
-    def forward(self, x: torch.Tensor, *, return_proposal: bool = False):
-        """Train on the final blend, retaining the pre-shoulder proposal for clipping loss."""
+    def correction(self, x: torch.Tensor) -> torch.Tensor:
         full = self.stem(x[:, :6])
+        if self.astro is not None:
+            full = full + self.astro(x[:, 9:])
         half = self.half_res(full)
-        quarter = self.quarter_res(half) + self.context(x[:, 6:])
+        quarter = self.quarter_res(half) + self.context(x[:, 6:9])
         features = self.bottleneck(quarter)
         for up, skip in zip(self.up, (quarter, half, full)):
             features = up(features, skip)
@@ -89,9 +159,21 @@ class JointRestorer(nn.Module):
         prior_logits = (x[:, 3:6].float() + 0.01).log()
         weights = (prior_logits + self.gate(features).float()).softmax(dim=1)
         deltas = torch.stack([expert(features) for expert in self.experts], dim=1).float()
-        correction = (weights.unsqueeze(2) * deltas).sum(dim=1)
+        delta = (weights.unsqueeze(2) * deltas).sum(dim=1)
+        if self.wavelet is None:
+            return delta
+        return torch.cat((delta, self.wavelet(features, x[:, :3].float())), dim=1)
+
+    def forward(self, x: torch.Tensor, *, controls=None, return_proposal: bool = False):
         rgb = x[:, :3].float()
-        prediction = bounded_residual(rgb, correction).clamp(0, 1)
+        delta = self.correction(x)
+        correction = _project(rgb, delta, _tone_grid(delta[:, :3]))
+        if self.tone is not None:
+            # Standalone forward treats x as a full frame. Crops must share controls.
+            if controls is None:
+                controls = self.tone(F.adaptive_avg_pool2d(rgb, 16))
+            rgb = apply_tone(rgb, controls)
+        prediction = _render(rgb, correction)
         if return_proposal:
             return prediction, rgb + correction
         return prediction

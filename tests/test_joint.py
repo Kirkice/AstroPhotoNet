@@ -6,14 +6,54 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from sirlimax.denoise import _joint_stars, _joint_terms, _low_frequency, load_denoiser, predict_png, train_png
+from sirlimax.denoise import (_joint_stars, _joint_terms, _low_frequency, _transition_error,
+                              load_denoiser, predict_png, train_png)
 from sirlimax.images import write_finished
-from sirlimax.joint import JointRestorer
+from sirlimax.joint import LEGACY_JOINT, JointRestorer, _project, _render, _tone_grid, render_frame
 from sirlimax.png_data import PngPair
 from sirlimax.train_config import resolve_training_args
 
 
 class JointTests(unittest.TestCase):
+    def test_flat_source_rejects_mask_step_without_blurring_stars(self):
+        rgb = torch.full((1, 3, 128, 512), 0.2)
+        rgb[:, :, 64, 128] = 1
+        delta = torch.full_like(rgb, -0.08)
+        delta[:, :, :, 256:] = 0.04
+        delta.requires_grad_()
+        image = _render(rgb, _project(rgb, delta, _tone_grid(delta)))
+        self.assertLess(image[..., 250:262].diff(dim=3).abs().max().item(), 0.005)
+        self.assertTrue(torch.all(image[:, :, 64, 128] == 1))
+        self.assertGreater(image[..., -1].mean().item() - image[..., 0].mean().item(), 0.04)
+        image.mean().backward()
+        self.assertTrue(torch.isfinite(delta.grad).all() and delta.grad.abs().max() > 0)
+
+    def test_uniform_background_subtraction_preserves_midtone_star_contrast(self):
+        rgb = torch.full((1, 3, 32, 32), 0.2)
+        rgb[:, :, 16, 16] = 0.5
+        delta = torch.full_like(rgb, -0.08)
+        result = _render(rgb, _project(rgb, delta, _tone_grid(delta)))
+        self.assertAlmostEqual((result[0, 0, 16, 16] - result[0, 0, 16, 15]).item(), 0.3, delta=0.001)
+
+    def test_transition_loss_and_dark_ramp(self):
+        ramp = torch.linspace(0, 0.12, 256).expand(1, 3, 16, -1)
+        dark = _render(ramp, torch.full_like(ramp, -0.2))
+        self.assertTrue((dark.diff(dim=3) > 0).all())
+        jump = torch.zeros_like(ramp)
+        jump[..., 128:] = 0.05
+        self.assertGreater(_transition_error(jump, ramp).item(), 0.003)
+        self.assertAlmostEqual(_transition_error(torch.full_like(ramp, 0.05), ramp).item(), 0)
+
+    def test_odd_stripes_use_the_same_tone_as_a_whole_frame(self):
+        rng = np.random.default_rng(7)
+        source = rng.integers(0, 256, (1031, 1025, 3), dtype=np.uint8)
+        delta = rng.uniform(-0.1, 0.1, source.shape).astype(np.float32)
+        actual = render_frame(source, delta, torch.device('cpu'))
+        rgb = torch.from_numpy(source).permute(2, 0, 1)[None] / 255
+        d = torch.from_numpy(delta).permute(2, 0, 1)[None]
+        expected = _render(rgb, _project(rgb, d, _tone_grid(d)))
+        np.testing.assert_allclose(actual, expected[0].permute(1, 2, 0).numpy(), atol=1e-6)
+
     def test_faint_star_survives_noise_rejection_and_has_a_recovery_gradient(self):
         axis = torch.arange(-12, 13, dtype=torch.float32)
         profile = torch.exp(-(axis[:, None].square() + axis.square()) / 2)[None, None]
@@ -57,6 +97,29 @@ class JointTests(unittest.TestCase):
                 resolve_training_args(argparse.Namespace(png=True, task='joint', train=[Path(name)],
                                                         val=[Path('M78')], run=Path('run')))
 
+    def test_astro_features_follow_augmented_source_not_truth(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            y, x = np.mgrid[:96, :96]
+            sky = 0.05 + 0.001 * x + 0.0002 * y
+            star = 0.5 * np.exp(-((x - 45)**2 + (y - 35)**2) / 4)
+            image = np.repeat((sky + star)[..., None], 3, axis=2).astype(np.float32)
+            write_finished(root / 'light.png', image)
+            write_finished(root / 'truth.png', image)
+            a = PngPair(root, 96, True, 'joint')
+            write_finished(root / 'truth.png', 1 - image)
+            b = PngPair(root, 96, True, 'joint')
+            src, _, (light_a, truth_a) = a.crop(0, 96, None)
+            other, _, (light_b, truth_b) = b.crop(0, 96, None)
+            torch.testing.assert_close(src, other)
+            torch.testing.assert_close(light_a, light_b)
+            self.assertFalse(torch.equal(truth_a, truth_b))
+            self.assertGreater(src[14, 35, 45].item(), 0)
+            rng = np.random.default_rng(6)
+            for _ in range(4):
+                aug, _, _ = a.crop(0, 96, rng)
+                self.assertEqual(aug[0].argmax(), aug[14].argmax())
+
     def test_joint_resume_routing_and_odd_frame_prediction(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -88,15 +151,32 @@ class JointTests(unittest.TestCase):
             self.assertGreater(np.max(np.abs(pred - rgb)), 1 / 65535)
             with self.assertRaisesRegex(ValueError, 'RGB'):
                 predict_png(model, root / 'SHO/light.png', device, 32, 8)
-            # A legacy best with a numerically smaller score cannot win under the new loss.
+            # Recreate a v1 checkpoint with its original one-group AdamW state.
             old = torch.load(args.resume, weights_only=True)
+            old['architecture'] = LEGACY_JOINT
+            del old['settings']['wavelet_weight']
+            del old['settings']['tone_weight']
+            params = old['optimizer']['param_groups'][0]['params']
+            added = [key for key in old['weights'] if key.startswith(('tone.', 'astro.', 'wavelet.'))]
+            for name in reversed(added):
+                del old['weights'][name]
+                old['optimizer']['state'].pop(params.pop())
             for row in old['history']:
-                row.pop('val_star_aperture')
+                row.pop('val_psf')
+                row.pop('val_wavelet')
+                row.pop('val_tone')
                 row['val_loss'] = 0.0
             torch.save(old, args.resume)
+            legacy = load_denoiser(args.resume, device, 'joint')
+            self.assertTrue(np.isfinite(predict_png(legacy, root / 'A/light.png', device, 32, 8)).all())
             args.run = root / 'new-objective'
             train_png(args)
-            self.assertEqual(torch.load(args.run / 'best.pt', weights_only=True)['epoch'], 3)
+            migrated = torch.load(args.run / 'best.pt', weights_only=True)
+            self.assertEqual(migrated['epoch'], 3)
+            self.assertGreater(migrated['weights']['astro.weight'].abs().max().item(), 0)
+            self.assertGreater(migrated['weights']['wavelet.weight'].abs().max().item(), 0)
+            self.assertGreater(migrated['weights']['tone.head.weight'].abs().max().item(), 0)
+            self.assertEqual(migrated['optimizer']['state'][0]['step'].item(), 3)
             args.resume = args.run / 'last.pt'
             train_png(args)
             self.assertGreaterEqual(torch.load(args.run / 'best.pt', weights_only=True)['epoch'], 3)

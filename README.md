@@ -1,12 +1,20 @@
 # SirliMax-ResNet
 
-深空摄影的配对后期训练工具。输入是**线性叠加 FITS**，训练目标是**同一批亮场制作的后期成片**。小型残差 U-Net 同时读取压缩后的线性 RGB 和固定拉伸生成的基础成片，只预测相对于基础成片的修正量。
+用配对图像训练深空摄影后期模型。**处理 Seestar 或其他已拉伸的 RGB 叠加图，推荐使用 `joint` V4**：训练时提供同尺寸、已配准的 `light.png` 和 `truth.png`；推理时只需一张输入 PNG 和联合模型权重，输出与原图同尺寸。
 
-模型输出是用于观看的 sRGB，不是测光数据，也不替代暗场、平场或亮场叠加。请保留原始线性 FITS。
+如果输入是线性叠加 FITS，请走 [M15 流程](#用-m15-跑通流程)，使用 `prepare`、`train` 和 `infer`。两条流程的权重不能互换。输出用于观看，不是测光数据，也不替代暗场、平场校准和亮场叠加。请保留原始线性数据。
 
 ## 本机训练工作台
 
-先安装 Git LFS，在仓库根目录运行 `git lfs install` 和 `git lfs pull --include="res/denoise/**"`，获取 12 组配对 PNG。激活 `.venv`，运行 `python -m sirlimax web`，打开 <http://127.0.0.1:8765/>。无需安装 Node.js。默认扫描 `res/denoise` 中的 `light.png` / `truth.png`，从 `configs/denoise.toml` 读取初始分组和参数。可用 `--data-root`、`--config`、`--runs`、`--port` 更换目录、配置或端口。添加数据后重启服务即可重新扫描。
+按[安装与 GPU 加速](#安装与-gpu-加速)配置 Python 环境。使用仓库内的训练集时，先安装 Git LFS，激活虚拟环境后在仓库根目录运行：
+
+```powershell
+git lfs install
+git lfs pull --include="res/**"
+python -m sirlimax web --config configs/joint.toml
+```
+
+打开 <http://127.0.0.1:8765/>，在「模型与损失」中确认任务为 `joint`。不传 `--config` 时加载 `configs/denoise.toml`，默认任务是 `full`，不是 V4。工作台无需 Node.js，自动扫描 `res/denoise/` 和 `res/` 下的配对目录。可用 `--data-root`、`--runs`、`--port` 更换数据目录、实验目录或端口。添加数据后重启服务即可重新扫描。
 
 在「工作流」中，点「配置数据集」选择训练与验证天体，点缩略图查看配对。筛选器只改变显示，不改变分组。在裁块、模型和训练节点直接编辑下一次实验的参数。连线表示固定训练流程，拖动节点标题可调整布局，拖动空白平移，滚轮缩放，按 F 适应画布。手机上按节点顺序显示。
 
@@ -14,24 +22,58 @@
 
 ## 联合恢复：全图色调、星云渐变与星点
 
-`joint` 在一个模型内联合训练背景、星云、星点三个残差分支。输入为 RGB、只由 `light` 计算的三张软蒙版、全图缩略图对应位置的 RGB（含整场平均色）。共享多尺度编码器使用 NAF 风格的门控卷积。网络可修正传统蒙版权重，按像素融合后再限制输出范围。不需要单独跑 `fuse`，不能用旧 `full`、单专家或 FITS 权重续训。
+`joint` 在一个模型内联合训练背景、星云、星点三个残差分支。共享多尺度编码器使用 NAF 风格的门控卷积。网络可修正传统蒙版权重，按像素融合后再限制输出范围。不需要单独跑 `fuse`，不能用旧 `full`、单专家或 FITS 权重续训。
+
+联合模型从 v2 起仅从 `light.png` 提取 15 通道输入：RGB、三张软蒙版、对应位置的全图缩略 RGB，以及背景 RGB × 置信度、置信度、局部亮度噪声和可信星点中心。背景只提供参考，不从图中直接扣除。整图估计一次，裁块、旋转和翻转时保持对齐，无需安装 Siril 或额外准备 FITS。这里的噪声和星点测量针对拉伸后的 PNG，并非传感器噪声或绝对测光。
+
+从 v3 起在模型内对亮度做五层不降采样 B3 样条小波分解（采样间隔 1、2、4、8、16 像素），无需预生成小波图。各层细节最多增强或减弱 50%，大尺度增益做空间平滑，剩余低频仍由全图色调分支处理。分块推理建议保留默认 96 像素边缘上下文，过小可能出现接缝。
+
+`wavelet_weight`（默认 0.25，CLI `--wavelet-weight`）控制与参考图的分尺度亮度误差。`val_fine` 是前两层，`val_diffuse` 是后三层，`val_base` 是低频残余，三者之和为 `val_wavelet`。设为 0 只关闭额外监督，仍保留小波分支。不同尺度不是天体类别。
+
+v4 用整幅 `light.png` 的 16×16 缩略图预测一组共享参数：柔和黑场、曝光（±1 档）、Asinh 拉伸强度、饱和度以及红蓝色偏。曲线保留黑白端点，不用硬阈值截黑；先调整底图，再叠加局部修正。所有裁块和推理分区共享同一张图的参数，不需要 Final 成片。
+
+`tone_weight`（默认 0.2，CLI `--tone-weight`）控制全图色调辅助监督。`val_tone` 是仅用曲线调整输入缩略图后与 `truth.png` 缩略图的 RGB 平均绝对误差，不是最终输出误差。设为 0 仅关闭这项监督，色调分支仍从最终图损失学习。参考图不参与参数预测。
 
 ```powershell
-python -m sirlimax web --config configs/joint.toml
-# 或直接使用 CLI，首次生成蒙版需要额外内存、时间和可写的数据目录
+# 首次训练会生成蒙版缓存，数据目录需可写
 python -m sirlimax train-png --config configs/joint.toml
+# 可选：在上一轮基础上追加 10 轮
 python -m sirlimax train-png --config configs/joint.toml --resume runs/joint-rgb/last.pt --epochs 10
+# 用验证损失最低的权重出图，并在未参与训练或验证的天区上评估
 python -m sirlimax denoise --task joint --checkpoint runs/joint-rgb/best.pt --source res/denoise/M45/RGB/light.png --output output/M45-joint.png
 python -m sirlimax evaluate-png --task joint --checkpoint runs/joint-rgb/best.pt --pairs res/denoise/M45/RGB res/lbn777 --output output/joint-test.json
 ```
 
-`configs/joint.toml` 使用宽度 32、512 像素裁块、batch 1。原有五个 RGB 训练天区外，M8、玫瑰星云是同曝光校准对，不代表更长曝光。M78 用于固定裁块选模；M45、小鹰星云留作全图测试。不要将 `res/ngc7000`（SHO）混入 RGB。自备窄带数据请按 `天区/SHO` 放置。显存不足可在新实验中下调裁块尺寸。
+`configs/joint.toml` 使用宽度 32、512 像素裁块、batch 1。它与 `configs/denoise.toml` 共用 `configs/rgb.toml` 的 31 组训练对：原有 5 组 RGB、M8 和玫瑰星云的同曝光校准对、24 组 Seestar 8 位 RGB。M78 验证；三组 M45（含两组 Seestar）及小鹰星云留作独立测试。配对数不是独立天区数。同一目标的多次拍摄可以放在同一分组，不可跨训练和验证。更换训练清单后使用新实验目录，旧检查点续训要求原数据划分。
 
 损失在融合结果上比较亮度、色度、星点对比度和 8/32/128 像素尺度的 RGB 均值与斜率（`low_freq_weight`）；另在压缩前惩罚相对参考图的暗部和亮部越界。`val_low_freq` 和 `val_clipping` 越小越好，后者是越界损失而非像素比例。不同损失定义的 `val_loss` 不宜直接比较。
 
-`joint` 的 `star_weight` 同时控制星核局部形状（`val_star_shape`）和扣除周边背景后的星点亮度（`val_star_aperture`）。根据参考图噪声和输入的星点蒙版筛选候选，降低孤立噪点的影响；弱星获得额外权重，变暗比同幅度变亮受罚更重。旧版联合模型可直接续训，保留轮次和优化器状态，从新损失的第一轮重新选优并计算早停。建议用新的 `--run` 保留旧版最佳权重。全图报告的 `star_contrast_mae` 仍是旧对照指标，并非新损失或真实恒星计数。
+`joint` 在原尺寸推理时先拼接网络预测的修正量，再整图计算平滑色调，避免不同区域独立压暗产生色块。细节修正受输入局部对比度限制，不对原图做模糊。`val_transition` 记录参考图平滑区域的 RGB 斜率误差，越小越好，与低频损失共同使用 `low_freq_weight`。
+
+`star_weight` 控制星核局部形状（`val_star_shape`）、扣除周边背景后的亮度（`val_star_aperture`）和可信星点的局部轮廓矩误差（`val_psf`）。前两项保留弱星保护；后者在输入检测到的星点位置比较预测与参考，空白区没有该项监督。全图报告的 `star_contrast_mae` 仍是旧对照指标，不是真实恒星计数。
+
+v1、v2、v3 权重可直接按各自原架构推理。首次续训到 v4 时，新增分支从零修正开始学习，保留旧轮次和优化器状态，从新目标的第一轮重新选优并计算早停。建议指定新的 `--run` 保留旧版最佳权重。
 
 全图评估会拒绝训练或验证天区。对旧模型改用 `--task full` 和对应权重，同一批测试图分别比较输入和预测相对 `truth` 的 MAE、PSNR、低频色差、渐变误差、误剪切通道比例与星点对比度误差。PSNR 越高越好，其他误差越低越好。完全一致的 PSNR、无参考星点的星点误差及无相邻块的梯度误差记为 `null`。这些指标针对已拉伸 PNG，不是线性测光结果。
+
+### V4 与 V3 的实测对比
+
+从 V3 第 164 轮开始，使用 31 组训练对、学习率 `0.00005`、每轮 200 步，关闭早停追加 30 轮。按 V4 的同一损失函数复评，M78 验证损失从 `0.045880` 降到第 191 轮的 `0.041600`，第 194 轮回升到 `0.052017`。以下是**未参与选优**的全尺寸图片相对 `truth.png` 的 RGB MAE，越低越好。
+
+| 留出图 | Light 原图 | V3 · 164 轮 | V4 · 191 轮 |
+|---|---:|---:|---:|
+| Seestar M45 第一组 | 0.074708 | 0.046817 | 0.048544 |
+| Seestar M45 第二组 | 0.047299 | 0.011538 | 0.010462 |
+| Moana M45 | 0.021526 | 0.042784 | 0.039904 |
+| LBN 777 | 0.029385 | 0.056870 | 0.053218 |
+
+V4 在四张图中有三张优于 V3，但第一组 Seestar 的星点轮廓误差上升，Moana M45 与 LBN 777 的原图仍比两个模型更接近参考图。验证集只有 M78，四张留出图也只覆盖两个天区。选用权重时请同时检查暗部渐变、星点和背景色，不要只看验证损失。
+
+这些数值来自本地实验，仓库不含第 164、191 或 194 轮权重。有对应 V3 检查点且数据路径与原实验一致时，可在新目录续训：
+
+```powershell
+python -m sirlimax train-png --config configs/joint.toml --resume runs/joint-wavelet-164/best.pt --run runs/joint-asinh-194 --epochs 30 --lr 0.00005 --patience 0 --device cuda
+```
 
 ## 分层专家训练与融合
 
@@ -45,7 +87,7 @@ python -m sirlimax evaluate-png --task joint --checkpoint runs/joint-rgb/best.pt
 
 支持原生 BF16 的 CUDA 显卡在专家训练前向计算时自动用混合精度；损失、验证和推理使用 FP32。CPU、MPS 和整图训练保留原精度。`metrics.jsonl` 记录各项损失和蒙版覆盖率，星点亮度和位置约束仅为拉伸图像上的局部估计，不是测光结果。
 
-仅 `light.png` 参与蒙版生成，`truth.png` 用作监督。首次训练会在每组数据下生成 `masks/`，三个任务共享；输入或蒙版版本变化后自动重建。数据目录需可写，缓存不进 Git。裁块、翻转和旋转与图像同步。RGB 与 SHO 分开训练，L 不用于训练。沿用默认的五组 RGB 训练数据和 M78 验证，保留 M45 独立测试。
+仅 `light.png` 参与蒙版生成，`truth.png` 用作监督。首次训练会在每组数据下生成 `masks/`，三个任务共享；输入或蒙版版本变化后自动重建。数据目录需可写，缓存不进 Git。裁块、翻转和旋转与图像同步。RGB 与 SHO 分开训练，L 不用于训练。不要将 `res/ngc7000`（SHO）混入 RGB。
 
 ```bash
 # 可选：预生成或强制刷新指定组的蒙版
@@ -94,7 +136,7 @@ python -m sirlimax denoise --checkpoint runs/denoise-rgb/best.pt \
   --source res/denoise/M45/RGB/light.png --output output/M45.png
 ```
 
-`configs/denoise.toml` 的路径相对于配置文件，命令行路径相对于当前目录。WizardNebula、TheWing、M27、M16、M20 的 RGB 用于训练，M78 验证，M45 不参与选模。`目标/RGB`、`目标/SHO`、`目标/L` 以父目录名作为天体 ID，其余用配对目录名；同一天体不得跨训练与验证集。不要混入窄带、灰度或未对齐的图像。大图裁块避开四边各 10%，以减轻配准黑边影响。
+训练清单中的路径相对于清单文件，命令行路径相对于当前目录。也可用内联 `train` 和 `val` 替代 `split`。`目标/RGB`、`目标/SHO`、`目标/L` 以父目录名作为天体 ID，Seestar 目录以目录开头的星表编号分组，已知同名和重叠视场合并。不要混入窄带、灰度或未对齐的图像。大图裁块避开四边各 10%，以减轻配准黑边影响。
 
 [`res/denoise/`](res/denoise/) 的原始数据来自 **Moana Project**（[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)）：[Wizard Nebula](https://erellaz.com/moana/open-datasets/wizard-nebula/)、[The Wing](https://erellaz.com/moana/open-datasets/the-wing/)、[M78](https://erellaz.com/moana/open-datasets/m78/)、[M27](https://erellaz.com/moana/open-datasets/m27/)、[M16](https://erellaz.com/moana/open-datasets/m16/)、[M20](https://erellaz.com/moana/open-datasets/trifid-nebula/)、[Tadpole](https://erellaz.com/moana/open-datasets/tadpole/)、[M45](https://erellaz.com/moana/open-datasets/m45/)。这里发布的是重新配准、叠加和拉伸后的 PNG，不含原始帧。`light.png` 为短曝光亮场叠加，`truth.png` 为校准后的长曝光参考图。
 
@@ -145,7 +187,7 @@ $py = '.\.venv\Scripts\python.exe'
 & $py -c "import torch; print(torch.__version__, torch.cuda.is_available())"
 ```
 
-当前未显式启用 AMP 混合精度；FITS 校准、配准、叠加和 ONNX 导出仍在 CPU 上。
+支持原生 BF16 的 CUDA 显卡在 `joint` 和单专家训练前向计算中自动使用混合精度，验证与推理使用 FP32。FITS 校准、配准、叠加和 ONNX 导出仍在 CPU 上。
 
 ## 用 M15 跑通流程
 
@@ -183,7 +225,7 @@ $d = 'datasets/044_M15'
 
 同一天区的不同夜晚、裁切或不同设备版本应使用相同的 `--field`，不能跨训练集与验证集。训练输出 `last.pt` 和 `metrics.jsonl`；提供验证集后，还会按训练目标对应的验证损失保存 `best.pt`、记录固定后期基线的 `baseline_val_mae`。除误差外，检查暗星、淡星云和背景假结构；公开数据不能代替独立的 Seestar 验证集。
 
-## 训练配置
+## FITS 训练配置
 
 在 [`configs/train.toml`](configs/train.toml) 里集中设置训练数据、验证模式、输出目录、轮数、步数、批大小、图块大小、学习率和设备。示例引用上面的 M15 配对，使用 `train_only = true`，不产生独立验证指标。
 
@@ -216,7 +258,7 @@ TOML 中的相对路径以配置文件所在目录为基准，命令行路径仍
 
 成片会补回源图紧凑星点中被模型削弱的局部高频对比，并从缺失的外侧覆盖边界向内渐隐。它不替换模型的背景调整，不填补未观测区域，也不能保证测光精度。`--baseline` 应用相同的覆盖渐隐，便于与网络成片对照。
 
-## 部署与验证
+## FITS 模型部署与项目测试
 
 ONNX 文件只包含网络，输入为固定大小的 `NCHW float32` 六通道图块，由线性压缩 RGB 和基础 sRGB 各三通道组成。导出的 JSON 记录通道顺序、图块和重叠边距，以及整图后处理版本。Rust 接入时应复现 [`preprocess`](sirlimax/images.py) 的整图预处理，并在拼接后应用 [`postprocess`](sirlimax/postprocess.py) 的星点保护和覆盖渐隐；这些操作不在 ONNX 图中。
 
