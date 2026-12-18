@@ -9,6 +9,7 @@ from .data import _anchors
 from .masks import EXPERTS, load_masks, read_rgb
 from .psf import psf_centers
 from .sky import sky_grid
+from .v5.analyzer import analyze, fill_channels
 
 
 # Flat camera exports start with a catalog ID, followed by a title and optional IMG number.
@@ -63,10 +64,43 @@ def tone_thumbnail(rgb: np.ndarray) -> torch.Tensor:
     return _tensor(cv2.resize(rgb, (16, 16), interpolation=cv2.INTER_AREA))
 
 
+_FRAME = 256
+
+
+def _layout(rgb):
+    height, width = rgb.shape[:2]
+    scale = _FRAME / max(height, width)
+    w, h = max(1, round(width * scale)), max(1, round(height * scale))
+    return (_FRAME - w) // 2, (_FRAME - h) // 2, w, h
+
+
+def frame_thumbnail(rgb: np.ndarray) -> torch.Tensor:
+    """Fit all of the source into a square, with black letterbox padding."""
+    x, y, w, h = _layout(rgb)
+    thumb = cv2.resize(rgb, (w, h), interpolation=cv2.INTER_AREA)
+    frame = np.zeros((3, _FRAME, _FRAME), np.float32)
+    np.divide(thumb.transpose(2, 0, 1), np.iinfo(rgb.dtype).max,
+              dtype=np.float32, out=frame[:, y:y+h, x:x+w])
+    return torch.from_numpy(frame)
+
+
+def frame_box(rgb: np.ndarray, y, x, h, w, *, rotation=0, flip=False) -> torch.Tensor:
+    """Normalized crop edges in the same (possibly augmented) letterbox."""
+    left, top, width, height = _layout(rgb)
+    sx, sy = width / rgb.shape[1], height / rgb.shape[0]
+    x0, x1 = (left + x * sx) / _FRAME, (left + (x + w) * sx) / _FRAME
+    y0, y1 = (top + y * sy) / _FRAME, (top + (y + h) * sy) / _FRAME
+    for _ in range(rotation):
+        x0, y0, x1, y1 = y0, 1 - x1, y1, 1 - x0
+    if flip:
+        x0, x1 = 1 - x1, 1 - x0
+    return torch.tensor((x0, y0, x1, y1), dtype=torch.float32)
+
+
 class SceneInputs:
     """Use the same field coordinates for augmented crops and overlapping inference tiles."""
 
-    def __init__(self, path: Path, rgb: np.ndarray, *, astro: bool = True):
+    def __init__(self, path: Path, rgb: np.ndarray, *, astro: bool = True, v5: bool = False):
         masks = load_masks(path, rgb=rgb)
         self.priors = tuple(masks[k] for k in EXPERTS)
         h, w = rgb.shape[:2]
@@ -79,9 +113,12 @@ class SceneInputs:
         # Keep local tone and a field-wide color reference even far from the nebula.
         self.context = 0.75 * thumb + 0.25 * thumb.mean((0, 1))
         self.grid = None
-        if astro:
+        self.analysis = None
+        if astro or v5:
             self.grid = sky_grid(rgb, self.priors)
             self.centers = psf_centers(rgb, self.priors, self.grid)
+        if v5:
+            self.analysis = analyze(rgb, self.priors[2], self.centers, self.grid)
 
     def _sample(self, grid, y, x, h, w):
         # Evaluate in frame coordinates so tile and training boundaries never
@@ -94,7 +131,8 @@ class SceneInputs:
 
     def crop(self, rgb, y, x):
         h, w = rgb.shape[:2]
-        patch = np.empty((h, w, 9 if self.grid is None else 15), np.float32)
+        channels = 24 if self.analysis is not None else (9 if self.grid is None else 15)
+        patch = np.empty((h, w, channels), np.float32)
         np.divide(rgb, np.iinfo(rgb.dtype).max, dtype=np.float32, out=patch[..., :3])
         for i, plane in enumerate(self.priors, 3):
             np.divide(plane[y:y+h, x:x+w], 65535, dtype=np.float32, out=patch[..., i])
@@ -111,12 +149,15 @@ class SceneInputs:
             patch[..., 12] = features[..., 3]
             np.multiply(features[..., 4], 16, out=patch[..., 13])
             np.divide(self.centers[y:y+h, x:x+w], 255, dtype=np.float32, out=patch[..., 14])
+            del features
+        if self.analysis is not None:
+            fill_channels(patch, self._sample(self.analysis, y, x, h, w))
         return patch
 
 
 class PngPair:
-    def __init__(self, path: Path, patch: int, training: bool, task: str = "full"):
-        if task not in ("full", "joint") and task not in EXPERTS:
+    def __init__(self, path: Path, patch: int, training: bool, task: str = "full", *, style: bool = False):
+        if task not in ("full", "joint", "v5") and task not in EXPERTS:
             raise ValueError(f"unknown PNG task: {task}")
         self.field = png_field(path)
         self.inputs = read_rgb(path / "light.png")
@@ -133,10 +174,14 @@ class PngPair:
         grid[..., 0], grid[..., 1] = ys[:, None], xs
         self.coords = grid.reshape(-1, 2)
         self.mask = None
-        self.scene = SceneInputs(path / "light.png", self.inputs) if task == "joint" else None
-        if self.scene is not None:
+        self.scene = None
+        if task in ("joint", "v5"):
+            self.scene = SceneInputs(path / "light.png", self.inputs, v5=task == "v5")
             # Only the first thumbnail is an input. The second supervises the curve.
-            self.thumbnails = (tone_thumbnail(self.inputs), tone_thumbnail(self.target))
+            thumbnail = frame_thumbnail if task == "v5" else tone_thumbnail
+            self.thumbnails = (thumbnail(self.inputs), thumbnail(self.target))
+            if task == "v5":
+                self.style = torch.tensor(style, dtype=torch.bool)
         if task in EXPERTS:
             self.mask = load_masks(path / "light.png", rgb=self.inputs)[task]
             if training:
@@ -157,8 +202,16 @@ class PngPair:
         if self.scene is not None:
             patch_rgb = self.scene.crop(self.inputs[region], y, x)
             source = torch.from_numpy(np.ascontiguousarray(augment(patch_rgb).transpose(2, 0, 1)))
-            return source, _tensor(augment(self.target[region])), self.thumbnails
+            aux = self.thumbnails
+            if self.scene.analysis is not None:
+                box = frame_box(self.inputs, y, x, patch, patch, rotation=rotation, flip=flip)
+                if rotation:
+                    aux = tuple(torch.rot90(t, int(rotation), (1, 2)) for t in aux)
+                if flip:
+                    aux = tuple(t.flip(2) for t in aux)
+                aux = (*aux, box, self.style)
         else:
             mask = None if self.mask is None else augment(self.mask[region])
             source = _tensor(augment(self.inputs[region]), mask)
-        return source, _tensor(augment(self.target[region])), self.valid
+            aux = self.valid
+        return source, _tensor(augment(self.target[region])), aux

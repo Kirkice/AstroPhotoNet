@@ -20,10 +20,13 @@ const labels = {
 const tasks = {
   full: { label: '整图降噪', hint: '整图重建，兼顾色彩和星点' },
   joint: { label: 'Joint 三专家联合降噪', hint: '背景、星云和星点专家联合训练，逐像素融合' },
+  v5: { label: 'AstroFusion V5', hint: 'RGB · 四专家融合与恒星保护，分阶段学习信号恢复和调色' },
   sky: { label: 'SkyClean 背景净化', hint: '背景蒙版 · 抑制亮度与彩色噪声', strength: 0.8 },
   nebula: { label: 'NebulaRestore 星云修复', hint: '星云蒙版 · 保留多尺度结构与细节', strength: 0.6 },
   stars: { label: 'StarRestore 星点保护', hint: '星点蒙版 · 保护通量、星色与位置', strength: 0.25 },
 };
+const stages = { restore: '信号恢复', style: '风格学习', joint: '联合微调' };
+const taskLabel = (options) => options.task === 'v5' ? `AstroFusion V5 · ${stages[options.stage]}` : tasks[options.task].label;
 const jointShape = { width: 32, patch: 512, batch: 1 };
 let previousShape;
 const roles = { train: '训练', val: '验证', off: '不使用' };
@@ -38,6 +41,7 @@ const phases = {
 const form = $('form');
 let catalog,
   split,
+  stylePairs,
   state,
   selection = '',
   filter = 'all',
@@ -97,7 +101,7 @@ const targets = {
   lbn777: '小鹰星云',
   ngc7000: '北美星云',
 };
-$('manage').onclick = () => $('library').showModal();
+$('manage').onclick = $('styleSummary').onclick = () => $('library').showModal();
 $('confirmPairs').onclick = $('library').querySelector('.close').onclick = () => $('library').close();
 
 const layerGroups = [
@@ -365,6 +369,20 @@ function gallery() {
         bar.append(b);
       }
     body.append(bar);
+    if (!pair.issue && mode === 'RGB') {
+      const label = el('label', '伪标签 · 仅风格监督', 'stylePair');
+      const input = el('input');
+      input.type = 'checkbox';
+      input.setAttribute('aria-label', id + ' · 伪标签');
+      input.onchange = () => {
+        const selected = stylePairs[form.elements.stage.value];
+        if (input.checked) selected.add(id);
+        else selected.delete(id);
+        update();
+      };
+      label.prepend(input);
+      body.append(label);
+    }
     card.append(btn, body);
     cards.push(card);
   }
@@ -374,8 +392,12 @@ function gallery() {
   $('root').textContent = '数据目录 · ' + catalog.root;
   update();
 }
+function selectedStyles() {
+  return [...stylePairs[form.elements.stage.value]].filter((id) => split[id] !== 'off');
+}
 function update() {
-  const count = { train: 0, val: 0, off: 0 },
+  const v5 = form.elements.task.value === 'v5',
+    count = { train: 0, val: 0, off: 0 },
     fields = new Map(),
     modes = new Set();
   let duplicate = false,
@@ -387,6 +409,11 @@ function update() {
     card.hidden = filter !== 'all' && mode !== filter;
     if (!card.hidden) visible++;
     card.dataset.role = role;
+    const style = card.querySelector('.stylePair');
+    if (style) {
+      style.hidden = !v5 || role === 'off';
+      style.firstElementChild.checked = stylePairs[form.elements.stage.value].has(id);
+    }
     for (const b of card.querySelectorAll('[data-role]')) {
       const chosen = b.dataset.role === role;
       b.classList.toggle('chosen', chosen);
@@ -403,14 +430,20 @@ function update() {
   for (const key of Object.keys(count)) $('n' + key).textContent = count[key];
   const layered = form.elements.task.value !== 'full';
   let problem = '';
-  if (layered && modes.has('L')) problem = '分层训练不支持亮度图像，请排除 L 数据。';
+  if (v5 && (modes.has('L') || modes.has('SHO'))) problem = 'AstroFusion V5 仅支持 RGB 图像。';
+  else if (layered && modes.has('L')) problem = '分层训练不支持亮度图像，请排除 L 数据。';
   else if (layered && modes.size > 1) problem = '分层训练不能混用 RGB 和 SHO，请只选一种。';
   else if (duplicate) problem = '同一天区不能同时用于训练和验证。';
   else if (!count.train || !count.val) problem = '至少选择一组训练数据和一组验证数据。';
-  $('hint').textContent = problem || (modes.size > 1 ? '当前混合了 RGB 和 SHO，建议分开训练。' : '');
+  const styles = v5 ? `伪标签 ${selectedStyles().length} 组` : '';
+  $('styleSummary').textContent = `${styles} · 配置监督方式`;
+  const warning = modes.size > 1 ? '当前混合了 RGB 和 SHO，建议分开训练。' : '';
+  $('libraryCounts').textContent = problem || warning ||
+    `训练 ${count.train} 组   ·   验证 ${count.val} 组${v5 ? '   ·   ' + styles : ''}`;
+  if (!problem && v5 && catalog.checkpoints[form.elements.init_from.value] === false)
+    problem = '尚未找到初始化权重，请完成上一阶段后刷新，或更改初始化方式。';
+  $('hint').textContent = problem || warning;
   const active = state?.active;
-  $('libraryCounts').textContent =
-    $('hint').textContent || `训练 ${count.train} 组   ·   验证 ${count.val} 组`;
   for (const tile of $('pairGrid').children) {
     const id = tile.dataset.id;
     const role = split[id];
@@ -428,6 +461,13 @@ function update() {
 }
 function inputs() {
   for (const [task, { label }] of Object.entries(tasks)) form.elements.task.add(new Option(label, task));
+  for (const [stage, label] of Object.entries(stages)) form.elements.stage.add(new Option(label, stage));
+  for (const [path, available] of Object.entries(catalog.checkpoints)) {
+    const short = path.split(/[\\/]/).slice(-2).join('/');
+    const option = new Option((available ? '' : '未找到 · ') + short, path);
+    option.title = path;
+    form.elements.init_from.add(option);
+  }
   Object.entries(labels).forEach(([key, text]) => {
     const label = el('label', text);
     const input = el(key === 'device' ? 'select' : 'input');
@@ -456,7 +496,7 @@ function newName() {
     task = form.elements.task.value,
     name = form.elements.name;
   name.value = name.defaultValue =
-    (task === 'full' ? 'rgb' : task) + '-' +
+    (task === 'full' ? 'rgb' : task === 'v5' ? `v5-${form.elements.stage.value}` : task) + '-' +
     [d.getFullYear(), d.getMonth() + 1, d.getDate(), d.getHours(), d.getMinutes(), d.getSeconds()]
       .map((n) => String(n).padStart(2, '0'))
       .join('');
@@ -464,10 +504,16 @@ function newName() {
 function taskInfo() {
   const task = form.elements.task.value;
   $('taskHint').textContent = tasks[task].hint;
-  const joint = task === 'joint';
-  $('architecture').textContent = $('modelType').textContent = joint ? 'NAF U-Net + 小波 + Asinh' : 'Residual U-Net';
-  $('modelIO').textContent = joint ? '15 通道 → RGB' : task === 'full' ? 'RGB → RGB' : 'RGB + 软蒙版 → RGB';
-  $('modelIO').title = joint ? 'RGB + 12 通道先验，整幅原图的缩略图控制黑场、曝光、Asinh 拉伸、饱和度与色偏' : '';
+  const v5 = task === 'v5',
+    joint = task === 'joint' || v5;
+  $('v5Fields').hidden = $('styleSummary').hidden = $('styleHint').hidden = !v5;
+  for (const field of $('v5Fields').querySelectorAll('select,input')) field.disabled = !v5;
+  form.elements.patch.min = form.elements.patch.step = v5 ? 16 : 8;
+  $('architecture').textContent = $('modelType').textContent =
+    v5 ? 'AstroFusion V5' : joint ? 'NAF U-Net + 小波 + Asinh' : 'Residual U-Net';
+  $('modelIO').textContent = v5 ? '24 通道 → RGB' : joint ? '15 通道 → RGB' : task === 'full' ? 'RGB → RGB' : 'RGB + 软蒙版 → RGB';
+  $('modelIO').title = v5 ? '无星底图、天文先验与全图场景编码，重合成原始星层'
+    : joint ? 'RGB + 12 通道先验，整幅原图的缩略图控制黑场、曝光、Asinh 拉伸、饱和度与色偏' : '';
   for (const key of ['low_freq_weight', 'wavelet_weight', 'tone_weight']) {
     const weight = form.elements[key];
     weight.disabled = weight.parentElement.hidden = !joint;
@@ -475,13 +521,14 @@ function taskInfo() {
   }
 }
 form.elements.task.onchange = () => {
-  if (form.elements.task.value === 'joint') {
+  const joint = ['joint', 'v5'].includes(form.elements.task.value);
+  if (joint && !previousShape) {
     previousShape = {};
     for (const [key, value] of Object.entries(jointShape)) {
       previousShape[key] = form.elements[key].value;
       form.elements[key].value = value;
     }
-  } else if (previousShape) {
+  } else if (!joint && previousShape) {
     for (const [key, value] of Object.entries(previousShape)) form.elements[key].value = value;
     previousShape = null;
   }
@@ -489,11 +536,31 @@ form.elements.task.onchange = () => {
   taskInfo();
   update();
 };
+form.elements.stage.onchange = () => {
+  if (form.elements.name.value === form.elements.name.defaultValue) newName();
+  update();
+};
+form.elements.init_from.onchange = update;
 function reset() {
   previousShape = null;
   split = { ...catalog.roles };
-  for (const [key, v] of Object.entries(catalog.options)) form.elements[key].value = v;
-  newName();
+  const { style_pairs, ...options } = catalog.options;
+  stylePairs = {
+    restore: new Set(),
+    style: new Set(Object.keys(split)),
+    joint: new Set(catalog.style_candidates),
+  };
+  if (style_pairs) {
+    const selected = new Set(style_pairs);
+    for (const id of Object.keys(split)) {
+      if (split[id] !== 'off' && !selected.has(id)) stylePairs[options.stage].delete(id);
+    }
+    for (const id of selected) stylePairs[options.stage].add(id);
+  }
+  const defaults = { stage: 'joint', accumulate: 4, init_from: '', ...options };
+  for (const [key, v] of Object.entries(defaults)) form.elements[key].value = v ?? '';
+  if (catalog.suggested_name) form.elements.name.value = form.elements.name.defaultValue = catalog.suggested_name;
+  else newName();
   taskInfo();
   gallery();
   error();
@@ -520,7 +587,10 @@ async function submit(path, data) {
     const result = await api(path, data);
     selection = result.name;
     $('epoch').value = '';
-    if (path === 'start') newName();
+    if (path === 'start') {
+      if (result.name === catalog.suggested_name) catalog.suggested_name = null;
+      newName();
+    }
     showMonitor(true);
   } catch (e) {
     error(e.message);
@@ -535,6 +605,12 @@ form.onsubmit = (e) => {
   const options = { task: form.elements.task.value };
   for (const k of Object.keys(labels))
     options[k] = k === 'device' ? form.elements[k].value : Number(form.elements[k].value);
+  if (options.task === 'v5') {
+    options.stage = form.elements.stage.value;
+    options.accumulate = form.elements.accumulate.valueAsNumber;
+    options.init_from = form.elements.init_from.value || null;
+    options.style_pairs = selectedStyles();
+  }
   submit('start', { name: form.elements.name.value.trim(), options, roles: split });
 };
 function action(resume) {
@@ -542,7 +618,7 @@ function action(resume) {
     job = state.job;
   $('question').textContent = (resume ? '继续训练' : '停止训练') + ' · ' + job.name;
   $('explain').textContent = resume
-    ? `${tasks[job.options.task].label} · 从 last.pt 恢复权重、优化器与历史记录，沿用原配置。`
+    ? `${taskLabel(job.options)} · 从 last.pt 恢复权重、优化器与历史记录，沿用原配置。`
     : '将立即结束当前进程，未完成的一轮会丢失。只有已保存 last.pt 的实验可以续训。';
   $('more').hidden = !resume;
   $('additional').disabled = !resume;
@@ -688,7 +764,7 @@ function render() {
   $('live').classList.toggle('active', !!active);
   update();
   $('goLive').classList.toggle('running', job?.status === 'running');
-  $('runName').textContent = job ? `${phases[job.status]} · ${tasks[job.options.task].label} · ${job.name}` : '暂无实验';
+  $('runName').textContent = job ? `${phases[job.status]} · ${taskLabel(job.options)} · ${job.name}` : '暂无实验';
   if ($('monitor').hidden) {
     const last = records?.at(-1);
     const key = `${job?.name}:${last?.epoch}`;
@@ -738,7 +814,7 @@ function render() {
   const phase = inStep ? (stage === 'train' ? '训练' : '验证') : running ? '准备中' : phases[job.status];
   const seconds = Math.floor((job.ended || Date.now() / 1000) - job.started);
   $('status').textContent =
-    `${tasks[job.options.task].label}  ·  ${phases[job.status]}  ·  ${job.device.toUpperCase()}  ·  ${new Date(job.started * 1000).toLocaleString()}${job.status === 'interrupted' ? '' : `  ·  本次 ${Math.floor(seconds / 60)} 分 ${seconds % 60} 秒`}`;
+    `${taskLabel(job.options)}  ·  ${phases[job.status]}  ·  ${job.device.toUpperCase()}  ·  ${new Date(job.started * 1000).toLocaleString()}${job.status === 'interrupted' ? '' : `  ·  本次 ${Math.floor(seconds / 60)} 分 ${seconds % 60} 秒`}`;
   $('phase').textContent = `${phase}  ·  第 ${inStep ? epoch : current} / ${total} 轮`;
   $('step').textContent = inStep
     ? `步数 ${step} / ${steps}   ·   Loss ${loss}`

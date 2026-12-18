@@ -88,6 +88,7 @@
                   <span>训练 <b id="ntrain"></b></span><span>验证 <b id="nval"></b></span
                   ><span>排除 <b id="noff"></b></span>
                 </div>
+                <button type="button" class="secondary wide" id="styleSummary" aria-haspopup="dialog" hidden></button>
                 <div class="row dataActions">
                   <button class="secondary wide" id="manage" type="button">
                     <svg><use href="#sliders" /></svg>配置数据集
@@ -143,6 +144,11 @@
                     autocomplete="off"
                     placeholder="denoise-rgb"
                 /></label>
+                <div id="v5Fields" hidden>
+                  <label>训练阶段<select name="stage"></select></label>
+                  <label>初始化<select name="init_from"><option value="">从头训练</option></select></label>
+                  <label>梯度累积<input name="accumulate" type="number" min="1" step="1" required /></label>
+                </div>
                 <div id="fields"></div>
                 <div class="fixed">优化器 <b>AdamW</b></div>
                 <p id="output"></p>
@@ -199,6 +205,7 @@
           <button data-filter="all" class="on">全部</button><button data-filter="RGB">RGB</button>
           <button data-filter="SHO">SHO</button><button data-filter="L">亮度</button>
         </div>
+        <p id="styleHint" hidden>将精修参考图标为伪标签，只学习低频光影和色彩，不以其细节为真值。训练和验证均适用。</p>
         <div id="gallery"></div>
         <p id="root"></p>
         <div class="row libraryFooter">

@@ -21,6 +21,9 @@ from .tone import apply_tone
 from .train_config import png_band
 from .progress import save_progress
 from .wavelet import band_errors
+from .v5 import ARCHITECTURE as V5
+from .v5.model import AstroFusion
+from .v5.losses import objective, strengths_for
 from .training import _save_checkpoint, get_device
 
 
@@ -29,6 +32,8 @@ def _architecture(task: str) -> str:
         return DENOISER
     if task == "joint":
         return JOINT
+    if task == "v5":
+        return V5
     if task not in EXPERTS:
         raise ValueError(f"unknown train-png task: {task}")
     return EXPERT
@@ -49,6 +54,8 @@ def _checkpoint(path: Path, task: str) -> dict:
 
 
 def _restorer(width, architecture):
+    if architecture == V5:
+        return AstroFusion(width)
     if architecture in JOINT_VERSIONS:
         return JointRestorer(width, architecture=architecture)
     return ResidualUNet(width, architecture)
@@ -59,20 +66,25 @@ def load_denoiser(path: Path, device: torch.device, task: str = "full") -> torch
     state = _checkpoint(path, task)
     model = _restorer(state["width"], state["architecture"])
     model.png_settings = state.get("settings")
-    if task == "joint":
+    if task in ("joint", "v5"):
         model.band_mode = model.png_settings["band_mode"]
     model.load_state_dict(state["weights"])
     return model.to(device).eval()
 
 
 @torch.inference_mode()
-def predict_png(model, source_path: Path, device: torch.device, tile: int, halo: int):
-    if not isinstance(model, JointRestorer):
+def predict_png(model, source_path: Path, device: torch.device, tile: int, halo: int, *, strengths=None):
+    if strengths is not None and not isinstance(model, AstroFusion):
+        raise ValueError("strength controls require V5")
+    if not isinstance(model, (JointRestorer, AstroFusion)):
         return predict_tiled(model, read_finished(source_path), device, tile, halo)
     directory = source_path.resolve().parent
     if directory.name.strip().upper() in {"RGB", "SHO", "L", "NGC7000"} and png_band(directory) != model.band_mode:
         raise ValueError(f"{directory}: expected {model.band_mode} input for this checkpoint")
     rgb = read_rgb(source_path)
+    if isinstance(model, AstroFusion):
+        from .v5.inference import predict
+        return predict(model, source_path, rgb, device, tile, halo, strengths)
     scene = SceneInputs(source_path, rgb, astro=model.astro is not None)
     delta = predict_tiled(model.correction, rgb, device, tile, halo, prepare_tile=scene.crop)
     controls = model.tone(tone_thumbnail(rgb)[None].to(device)) if model.tone is not None else None
@@ -286,19 +298,31 @@ def _epoch(model, loader, device, args, epoch, optimizer=None):
         last_update = 0
         for step, (source, target, auxiliary) in enumerate(loader, 1):
             source, target = source.to(device), target.to(device)
-            if training:
+            accumulation = args.accumulate if args.task == "v5" else 1
+            if training and (step - 1) % accumulation == 0:
                 optimizer.zero_grad(set_to_none=True)
+            if args.task == "v5":
+                style_only = bool(auxiliary[3].all())
+                auxiliary = tuple(t.to(device) for t in auxiliary)
+                seed = (args.seed + (epoch - 1) * len(loader) + step) if training else None
+                knobs = strengths_for(source, seed)
+                scene = model.encode(auxiliary[0])
             if args.task == "joint":
                 thumb, reference = (image.to(device) for image in auxiliary)
                 controls = model.tone(thumb) if model.tone is not None else None
                 mapped = apply_tone(thumb, controls) if controls is not None else thumb
                 tone_error = (mapped - reference).abs().mean(_DIMS)
             with torch.autocast("cuda", dtype=torch.bfloat16, enabled=bf16):
-                if args.task == "joint":
+                if args.task == "v5":
+                    prediction, proposal = model(source, scene, auxiliary[2], knobs)
+                elif args.task == "joint":
                     prediction, proposal = model(source, controls=controls, return_proposal=True)
                 else:
                     prediction = model(source).float()
-            if expert:
+            if args.task == "v5":
+                terms = objective(source, target, prediction, proposal, auxiliary, scene, knobs, args, style_only)
+                diff = prediction - target
+            elif expert:
                 terms = _expert_loss(prediction, source, target, args)
             else:
                 diff = prediction - target
@@ -322,8 +346,10 @@ def _epoch(model, loader, device, args, epoch, optimizer=None):
                     terms["loss"] = terms["loss"] + args.wavelet_weight * wavelet + args.tone_weight * tone_error
             loss = terms["loss"]
             if training:
-                loss.mean().backward()
-                optimizer.step()
+                start = (step - 1) // accumulation * accumulation
+                (loss.mean() / min(accumulation, len(loader) - start)).backward()
+                if step % accumulation == 0 or step == len(loader):
+                    optimizer.step()
             with torch.no_grad():
                 rgb = source[:, :3]
                 if expert:
@@ -353,6 +379,24 @@ def _epoch(model, loader, device, args, epoch, optimizer=None):
     return record, preview
 
 
+def _initialize_v5(model, path, width, val_fields):
+    """Transfer model weights, never the old optimizer, ranking or training split."""
+    state = torch.load(path, map_location="cpu", weights_only=True)
+    arch = state.get("architecture")
+    if (arch not in (JOINT, V5) or state.get("width") != width
+            or state.get("preprocessing") != PNG_PREPROCESSING
+            or state.get("mask_version") != MASK_VERSION
+            or state.get("settings", {}).get("band_mode") != "RGB"):
+        raise ValueError("init_from requires a matching-width V4 or V5 RGB checkpoint")
+    settings = state["settings"]
+    seen = sorted(set(settings["train"] + settings.get("ancestor_train", [])))
+    overlap = {png_field(Path(p.replace("\\", "/"))) for p in seen} & set(val_fields)
+    if overlap:
+        raise ValueError(f"init_from trained on validation fields: {', '.join(sorted(overlap))}")
+    model.initialize(state)
+    return seen, sorted(set(settings["val"] + settings.get("ancestor_val", [])))
+
+
 def train_png(args) -> None:
     if args.patch % 8 or min(args.epochs, args.steps, args.patch, args.batch, args.val_patches) < 1:
         raise ValueError("training sizes must be positive and --patch must be divisible by 8")
@@ -370,13 +414,21 @@ def train_png(args) -> None:
     settings = dict(train=[str(p.resolve()) for p in args.train], val=[str(p.resolve()) for p in args.val],
                     width=width, patch=args.patch, val_patches=args.val_patches, seed=args.seed,
                     chroma_weight=args.chroma_weight, star_weight=args.star_weight)
-    if args.task == "joint":
+    if args.task in ("joint", "v5"):
         settings.update(low_freq_weight=args.low_freq_weight, wavelet_weight=args.wavelet_weight, tone_weight=args.tone_weight,
                         band_mode=png_band(args.train[0]))
         if previous and previous["architecture"] in (LEGACY_JOINT, ASTRO_JOINT):
             previous["settings"]["wavelet_weight"] = args.wavelet_weight
-        if previous and previous["architecture"] != JOINT:
+        if previous and previous["architecture"] not in (JOINT, V5):
             previous["settings"]["tone_weight"] = args.tone_weight
+    style = set()
+    if args.task == "v5":
+        style = {p.resolve() for p in args.style_pairs}
+        settings.update(stage=args.stage, accumulate=args.accumulate, batch=args.batch, steps=args.steps,
+                        style_pairs=sorted(map(str, style)), ancestor_train=[], ancestor_val=[])
+        if previous:
+            for key in ("ancestor_train", "ancestor_val"):
+                settings[key] = previous["settings"][key]
     if previous and previous["settings"] != settings:
         changed = [k for k, v in settings.items() if previous["settings"][k] != v]
         raise ValueError(f"resume settings differ: {', '.join(changed)}")
@@ -385,14 +437,20 @@ def train_png(args) -> None:
         raise ValueError("choose a new run directory or resume its last.pt")
     device = get_device(args.device)
     print(f"PNG {args.task} training on {device}: train={train_fields}, validation={val_fields}", file=sys.stderr, flush=True)
-    fit = [PngPair(p, args.patch, True, task=args.task) for p in args.train]
-    holdout = [PngPair(p, args.patch, False, task=args.task) for p in args.val]
+    torch.manual_seed(args.seed)
+    model = _restorer(width, architecture)
+    if args.task == "v5":
+        if args.init_from and not previous:
+            settings["ancestor_train"], settings["ancestor_val"] = _initialize_v5(
+                model, args.init_from, width, val_fields)
+        model.set_stage(args.stage)
+    model.to(device)
+    fit = [PngPair(p, args.patch, True, task=args.task, style=p.resolve() in style) for p in args.train]
+    holdout = [PngPair(p, args.patch, False, task=args.task, style=p.resolve() in style) for p in args.val]
     crops = Patches(fit, args.patch, args.steps * args.batch, args.seed, True)
     training = DataLoader(crops, batch_size=args.batch)
     validation = DataLoader(Patches(holdout, args.patch, args.val_patches, args.seed, False), batch_size=args.batch)
-    torch.manual_seed(args.seed)
-    model = _restorer(width, architecture).to(device)
-    optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr)
+    optimizer = torch.optim.AdamW((p for p in model.parameters() if p.requires_grad), lr=args.lr)
     history = []
     if previous:
         if args.task == "joint" and previous["architecture"] != JOINT:

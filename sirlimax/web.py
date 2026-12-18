@@ -26,7 +26,8 @@ from .fusion import fuse_image
 from .masks import EXPERTS, MASK_VERSION
 from .model import EXPERT, PNG_PREPROCESSING
 from .png_data import SEESTAR_NAME, png_field
-from .train_config import _PNG_OPTIONS, png_band, resolve_training_args, validate_png_task
+from .train_config import (_PNG_OPTIONS, _V5_DEFAULTS, png_band, resolve_training_args,
+                           validate_png_task, validate_v5_options)
 from .training import get_device
 
 STATIC = Path(__file__).with_name('static')
@@ -139,9 +140,28 @@ class Dashboard:
         self.options = {k: getattr(args, k) for k in _PNG_OPTIONS}
         self.pairs = discover(self.root)
         self.roles = {}
-        for key in self.pairs:
-            folder = _pair_folder(self.root, key)
-            self.roles[key] = 'train' if folder in args.train else 'val' if folder in args.val else 'off'
+        self.suggested_name = None
+        if args.task == 'v5':
+            # Checkpoints compare ordered splits. Match the TOML order even when
+            # the gallery is sorted differently, so CLI and web resumes agree.
+            ids = {_pair_folder(self.root, key).resolve(): key for key in self.pairs}
+            for role, paths in (('train', args.train), ('val', args.val)):
+                for path in paths:
+                    if path not in ids or self.pairs[ids[path]]['issue']:
+                        raise ValueError(f'配置中的 V5 图像对不可用：{path}')
+                    if ids[path] in self.roles:
+                        raise ValueError(f'重复的 V5 图像对：{path}')
+                    self.roles[ids[path]] = role
+            for key in self.pairs:
+                self.roles.setdefault(key, 'off')
+            self.options.update(stage=args.stage, accumulate=args.accumulate,
+                                init_from=str(args.init_from) if args.init_from else None,
+                                style_pairs=[ids[path] for path in args.style_pairs])
+            self.suggested_name = args.run.name
+        else:
+            for key in self.pairs:
+                folder = _pair_folder(self.root, key)
+                self.roles[key] = 'train' if folder in args.train else 'val' if folder in args.val else 'off'
         self.devices = ['auto', 'cpu']
         if torch.backends.mps.is_available():
             self.devices.append('mps')
@@ -204,9 +224,27 @@ class Dashboard:
             data['status'] = 'interrupted'
         return data
 
+    def _best_checkpoints(self):
+        for path in sorted(self.runs.glob('*/best.pt')):
+            if (NAME.fullmatch(path.parent.name) and not path.parent.is_symlink()
+                    and not path.is_symlink() and path.is_file()):
+                yield path
+
+    def _initializers(self):
+        # Only the local TOML can authorize a checkpoint outside this runs directory.
+        paths = {str(path): True for path in self._best_checkpoints()}
+        if configured := self.options.get('init_from'):
+            paths[configured] = Path(configured).is_file()
+        return paths
+
     def catalog(self):
+        name = self.suggested_name
+        if name and ((self.runs / name).exists() or self._meta(name).exists()):
+            name = None
         return dict(root=str(self.root), runs=str(self.runs), pairs=list(self.pairs.values()), roles=self.roles,
-                    options=self.options, devices=self.devices, device=str(get_device('auto')))
+                    options=self.options, devices=self.devices, device=str(get_device('auto')),
+                    suggested_name=name, checkpoints=self._initializers(),
+                    style_candidates=[key for key in self.pairs if SEESTAR_NAME.fullmatch(key)])
 
     def state(self, name):
         with self.lock:
@@ -233,14 +271,20 @@ class Dashboard:
             folder = self._run(name)
             resume = data.get('resume') is True
             options, roles = data.get('options'), data.get('roles')
-            if not isinstance(options, dict) or options.keys() != self.options.keys() or not isinstance(roles, dict):
+            if not isinstance(options, dict) or not isinstance(roles, dict):
+                raise ValueError('训练配置不完整')
+            v5 = options.get('task') == 'v5'
+            keys = _PNG_OPTIONS.keys() | _V5_DEFAULTS.keys() if v5 else _PNG_OPTIONS.keys()
+            if options.keys() != keys:
                 raise ValueError('训练配置不完整')
             if resume:
                 old = self._read(name)
                 if not (folder / 'last.pt').is_file():
                     raise ValueError('没有可续训的 last.pt')
-                if roles != old['roles'] or any(options[k] != old['options'][k] for k in options if k != 'epochs'):
+                if (roles != old['roles'] or options.keys() != old['options'].keys()
+                        or any(options[k] != old['options'][k] for k in options if k != 'epochs')):
                     raise ValueError('续训只可修改追加轮数')
+                roles = old['roles']
             elif folder.exists() or self._meta(name).exists():
                 raise ValueError('实验名已使用，请更名或选择续训')
             if options['device'] not in self.devices:
@@ -255,6 +299,7 @@ class Dashboard:
                 raise ValueError('学习率必须为正，裁块边长必须为 8 的倍数')
             groups = {'train': [], 'val': []}
             fields = {}
+            selected = {}
             for key, role in roles.items():
                 if role == 'off':
                     continue
@@ -265,15 +310,28 @@ class Dashboard:
                     raise ValueError(f'{key} 小于裁块尺寸')
                 if fields.setdefault(pair['field'], role) != role:
                     raise ValueError('同一天区不能同时用于训练和验证')
-                groups[role].append(str(_pair_folder(self.root, key)))
+                selected[key] = str(_pair_folder(self.root, key))
+                groups[role].append(selected[key])
             if not all(groups.values()):
                 raise ValueError('请至少选择一个训练天体和一个验证天体')
             validate_png_task(options['task'], groups['train'] + groups['val'])
             cmd = [sys.executable, '-u', '-m', 'sirlimax', 'train-png', '--run', str(folder)]
             for group, paths in groups.items():
                 cmd.extend(['--' + group, *paths])
-            for k, v in options.items():
-                cmd.extend(['--' + k.replace('_', '-'), str(v)])
+            for k in _PNG_OPTIONS:
+                cmd.extend(['--' + k.replace('_', '-'), str(options[k])])
+            if v5:
+                validate_v5_options(options)
+                styles = options['style_pairs']
+                if not isinstance(styles, list) or any(not isinstance(k, str) or k not in selected for k in styles):
+                    raise ValueError('伪标签必须来自已选择的训练或验证数据')
+                cmd.extend(['--stage', options['stage'], '--accumulate', str(options['accumulate']), '--style-pairs'])
+                cmd.extend(selected[key] for key in styles)
+                init = options['init_from']
+                if init is not None and not resume:
+                    if not isinstance(init, str) or not self._initializers().get(init):
+                        raise ValueError('初始化权重不存在或不在允许的范围内')
+                    cmd.extend(['--init-from', init])
             if resume:
                 cmd.extend(['--resume', str(folder / 'last.pt')])
             item = dict(name=name, roles=roles, options=options, started=time.time(), status='running',
@@ -299,14 +357,10 @@ class Dashboard:
 
     def experts(self):
         available = {task: [] for task in EXPERTS}
-        for path in sorted(self.runs.glob('*/best.pt')):
-            name = path.parent.name
-            if (not NAME.fullmatch(name) or path.parent.is_symlink() or path.is_symlink()
-                    or not path.is_file()):
-                continue
+        for path in self._best_checkpoints():
             task = expert_task(path, path.stat().st_mtime_ns)
             if task:
-                available[task].append(name)
+                available[task].append(path.parent.name)
         return available
 
     def fuse(self, data):

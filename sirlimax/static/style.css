@@ -480,6 +480,37 @@ select {
   font: 13px inherit;
   background: #18191c;
 }
+#v5Fields select {
+  width: 68%;
+  font: inherit;
+  text-overflow: ellipsis;
+  color: var(--tone);
+}
+#styleSummary {
+  width: 100%;
+  margin-bottom: 8px;
+  color: var(--tone);
+}
+#styleHint {
+  margin-bottom: 12px;
+}
+.stylePair {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 9px 9px;
+  color: #c5cad4;
+  font-size: 12px;
+  cursor: pointer;
+}
+.stylePair input {
+  accent-color: #85c7ff;
+  margin: 0;
+  cursor: pointer;
+}
+.stylePair:has(:checked) {
+  color: #91c4ff;
+}
 #modelNode select {
   width: 86%;
   font: inherit;

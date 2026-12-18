@@ -1,0 +1,32 @@
+task = "v5"
+stage = "restore"
+run = "../runs/v5-restore"
+# Start fresh: V4-191 has already seen the Seestar validation field.
+width = 32
+patch = 512
+batch = 1
+accumulate = 4
+steps = 150
+epochs = 30
+val_patches = 32
+seed = 44
+lr = 0.00005
+chroma_weight = 0.6
+star_weight = 1.0
+low_freq_weight = 0.5
+wavelet_weight = 0.25
+tone_weight = 0.3
+patience = 15
+device = "auto"
+
+# Real exposure and calibration pairs only.
+train = [
+  "../res/denoise/WizardNebula",
+  "../res/denoise/TheWing/RGB",
+  "../res/denoise/M27/RGB",
+  "../res/denoise/M16/RGB",
+  "../res/denoise/M20/RGB",
+  "../res/m8_t1p1",
+  "../res/rosette_p1",
+]
+val = ["../res/denoise/M78"]

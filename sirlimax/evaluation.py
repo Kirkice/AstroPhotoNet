@@ -13,6 +13,7 @@ from .model import check_tile
 from .png_data import png_field
 from .train_config import png_band
 from .training import get_device
+from .v5 import ARCHITECTURE as V5
 
 
 def _check_holdout(settings: dict | None, pairs: list[Path]) -> None:
@@ -24,7 +25,7 @@ def _check_holdout(settings: dict | None, pairs: list[Path]) -> None:
         if not isinstance(paths, list) or not all(isinstance(p, str) and p.strip() for p in paths):
             raise ValueError(f'cannot verify held-out fields: missing or invalid checkpoint settings.{split}')
         # A checkpoint trained on Windows can be evaluated on a POSIX machine.
-        overlap = fields & {png_field(Path(p.replace('\\', '/'))) for p in paths}
+        overlap = fields & {png_field(Path(p.replace('\\', '/'))) for p in paths + settings.get('ancestor_' + split, [])}
         if overlap:
             raise ValueError(f'sky-field leakage between {split} and test: {", ".join(sorted(overlap))}')
 
@@ -84,21 +85,26 @@ def _score(image: np.ndarray, truth: np.ndarray) -> dict:
                 low_frequency_rgb_mae=np.abs(coarse).mean(dtype=np.float64),
                 rgb_gradient_mae=gradient / edges if edges else None,
                 false_clip_fraction=clipped / truth.size,
-                star_peak_pixels=peaks, star_contrast_mae=star_error / peaks if peaks else None)
+                star_peak_pixels=int(peaks), star_contrast_mae=star_error / peaks if peaks else None)
 
 
 def _compare(path, model, device, tile, halo):
     source = path / 'light.png'
     truth = read_rgb(path / 'truth.png')
-    baseline = _score(read_rgb(source), truth)
-    predicted = _score(predict_png(model, source, device, tile, halo), truth)
-    return dict(field=png_field(path), pair=str(path), height=truth.shape[0], width=truth.shape[1],
-                baseline=baseline, predicted=predicted)
+    light = read_rgb(source)
+    baseline = _score(light, truth)
+    image = predict_png(model, source, device, tile, halo)
+    result = dict(field=png_field(path), pair=str(path), height=truth.shape[0], width=truth.shape[1],
+                  baseline=baseline, predicted=_score(image, truth))
+    if model.architecture == V5:
+        from .v5.metrics import star_metrics
+        result['stars_vs_light'] = star_metrics(source, light, image)
+    return result
 
 
 def evaluate(args) -> None:
-    if args.task not in ('full', 'joint'):
-        raise ValueError('evaluation requires a full or joint RGB denoiser')
+    if args.task not in ('full', 'joint', 'v5'):
+        raise ValueError('evaluation requires a full, joint or v5 RGB denoiser')
     check_tile(args.tile, args.halo)
     pairs = [p.resolve() for p in args.pairs]
     output = args.output.resolve()
@@ -108,7 +114,7 @@ def evaluate(args) -> None:
     device = get_device(args.device)
     model = load_denoiser(args.checkpoint, device, task=args.task)
     _check_holdout(model.png_settings, pairs)
-    if args.task == 'joint':
+    if args.task in ('joint', 'v5'):
         for path in pairs:
             band = png_band(path)
             if band != model.band_mode:

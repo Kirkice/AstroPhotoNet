@@ -15,6 +15,7 @@ from .postprocess import POSTPROCESSING, coverage_feather, protect_compact_sourc
 from .stack import stack_rgb
 from .train_config import add_training_arguments, resolve_training_args
 from .training import get_device, train
+from .v5 import KNOBS, PRESETS
 
 
 def _decompose(args) -> None:
@@ -68,7 +69,12 @@ def _denoise(args) -> None:
     device = get_device(args.device)
     print(f"Denoising on {device}", file=sys.stderr)
     model = load_denoiser(args.checkpoint, device, task=args.task)
-    result = predict_png(model, args.source, device, args.tile, args.halo)
+    strengths = None
+    if args.preset or any(getattr(args, key) is not None for key in KNOBS):
+        defaults = PRESETS[args.preset or "natural"]
+        strengths = tuple(default if getattr(args, key) is None else getattr(args, key)
+                          for key, default in zip(KNOBS, defaults))
+    result = predict_png(model, args.source, device, args.tile, args.halo, strengths=strengths)
     write_finished(args.output, result)
 
 
@@ -167,19 +173,24 @@ def main() -> None:
     denoise = cmds.add_parser("denoise", help="restore a stretched RGB image with a train-png checkpoint")
     denoise.add_argument("--source", type=Path, required=True)
     denoise.add_argument("--checkpoint", type=Path, required=True)
-    denoise.add_argument("--task", choices=("full", "joint"), default="full")
+    denoise.add_argument("--task", choices=("full", "joint", "v5"), default="full")
+    denoise.add_argument("--preset", choices=PRESETS, help="V5 adjustment preset (default natural)")
+    for knob in KNOBS:
+        denoise.add_argument("--" + knob, type=float, help=f"V5 {knob} strength in [0, 1]")
     denoise.add_argument("--output", type=Path, required=True)
     denoise.add_argument("--device", default="auto")
     _tile_flags(denoise)
+    denoise.set_defaults(halo=None)
     denoise.set_defaults(run_command=_denoise)
 
     evaluate_png = cmds.add_parser("evaluate-png", help="compare full test fields with the light baseline")
     evaluate_png.add_argument("--pairs", type=Path, required=True, nargs="+")
     evaluate_png.add_argument("--checkpoint", type=Path, required=True)
-    evaluate_png.add_argument("--task", choices=("full", "joint"), default="joint")
+    evaluate_png.add_argument("--task", choices=("full", "joint", "v5"), default="joint")
     evaluate_png.add_argument("--output", type=Path, required=True)
     evaluate_png.add_argument("--device", default="auto")
     _tile_flags(evaluate_png)
+    evaluate_png.set_defaults(halo=None)
     evaluate_png.set_defaults(run_command=evaluate)
 
     infer = cmds.add_parser("infer", help="enhance a linear FITS and save lossless 16-bit sRGB")
@@ -210,6 +221,8 @@ def main() -> None:
     web.set_defaults(run_command=_web)
 
     args = cli.parse_args()
+    if args.command in ("denoise", "evaluate-png") and args.halo is None:
+        args.halo = 176 if args.task == "v5" else 96
     try:
         args.run_command(args)
     except (ValueError, OSError, KeyError) as exc:

@@ -14,6 +14,31 @@ python -m sirlimax denoise --task joint --checkpoint models/joint-asinh-v4-191.p
 
 检查点保留 AdamW 状态、训练历史和原实验的绝对数据路径。推理不依赖这些路径；`train-png --resume` 会校验路径和训练配置。效果与限制见 [V4 与 V3 的实测对比](#v4-与-v3-的实测对比)。
 
+## AstroFusion V5（实验性，需自行训练）
+
+V5 处理已拉伸的 8/16 位 RGB PNG。24 通道输入只来自原图。全图编码器控制局部网络、12 个调色参数和四张空间调节图。背景、星云、结构三个分支按像素混合，降噪独立门控。五层小波调整估计的无星底图；恒星残差旁路，分离不确定时限制星核及周围的修正。这不是无损星点保证。
+
+先获取 `res/**` 的 Git LFS 数据，在仓库根目录依次运行：
+
+```powershell
+python -m sirlimax train-png --config configs/v5_restore.toml
+python -m sirlimax train-png --config configs/v5_style.toml
+python -m sirlimax train-png --config configs/v5_joint.toml
+```
+
+第一阶段用 7 组真实配对从头训练，M78 验证。第二阶段用 23 组 Seestar 做风格训练，IC 443 验证，冻结部分编码器、降噪头与小波头。第三阶段合并两类数据，保留上述两个验证天区。M45 和 LBN 777 留出测试。`style_pairs` 标记风格参考（含验证对）；只以粗尺度颜色和光影为目标，不将参考图的精细纹理当成真实信号。恒星轮廓、位置和相对亮度以 `light.png` 为准。训练裁块为 16 的倍数；`accumulate` 指每次更新前累积的批次数。
+
+工作台用 `python -m sirlimax web --config configs/v5_restore.toml` 启动。切换阶段用 `--init-from` 加载同宽度 RGB V4 的兼容层或 V5 权重，重置优化器、轮次和选优；同阶段续训用 `--resume runs/v5-restore/last.pt`。不要用发布的 V4 权重开始上述三阶段流程：它已经训练过 IC 443。V5 会沿用上游训练天区的排除记录，拒绝受污染的验证和测试。
+
+```powershell
+python -m sirlimax denoise --task v5 --checkpoint runs/v5-joint/best.pt --source light.png --output output/v5.png --preset natural --detail 0.5
+python -m sirlimax evaluate-png --task v5 --checkpoint runs/v5-joint/best.pt --pairs res/denoise/M45/RGB res/lbn777 --output output/v5.json
+```
+
+预设为 `natural`（默认）、`deep-sky`、`cinematic`、`denoise-only`、`full`。可单独覆盖 `--overall`、`--denoise`、`--nebula`、`--detail`、`--color`、`--background`，取值 0–1。`--overall 0` 保留原图像素值，输出仍为 16 位 PNG。分块和边缘上下文取 16 的倍数，默认 `--tile 512 --halo 176`，减小上下文可能产生接缝。
+
+全图评估使用 `natural`。`stars_vs_light` 对输入和输出使用相同噪声阈值与星点先验，匹配两像素内可测的孤立未饱和星，报告匹配比例、质心位移 P95（像素）和二阶矩估计的 FWHM 相对变化 P95。无可测样本时为 `null`。检测变化不等于真实增删恒星；不能用这些统计替代双星、密集区和饱和星的人工检查。
+
 ## 本机训练工作台
 
 按[安装与 GPU 加速](#安装与-gpu-加速)配置 Python 环境。使用仓库内的训练集时，先安装 Git LFS，激活虚拟环境后在仓库根目录运行：
