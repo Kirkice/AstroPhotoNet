@@ -470,8 +470,9 @@ class Dashboard:
             return thumbnail(path, self.fusion_id), 'image/jpeg'
 
     def _render_checkpoints(self):
-        if web_render.V4.is_file() and not web_render.V4.is_symlink():
-            yield web_render.V4
+        for path in web_render.BUILTINS:
+            if path.is_file() and not path.is_symlink():
+                yield path
         for filename in ('best_ema.pt', 'best.pt', 'last.pt'):
             yield from self._best_checkpoints(filename)
 
@@ -514,7 +515,7 @@ class Dashboard:
                 tmp.replace(tmp.with_suffix('.png'))
             finally:
                 tmp.unlink(missing_ok=True)
-        return dict(id=key, width=w, height=h)
+        return dict(id=key, width=w, height=h, depth=depth)
 
     def _render_source(self, key, kind='source'):
         if not isinstance(key, str) or kind not in ('source', 'truth'):

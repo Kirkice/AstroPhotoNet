@@ -360,7 +360,7 @@ function gallery() {
     tile.onclick = btn.onclick;
     const thumb = img.cloneNode();
     thumb.loading = 'lazy';
-    tile.append(thumb, el('span', id));
+    tile.append(thumb, el('span', id), el('small'));
     tiles.push(tile);
     const body = el('div', null, 'cardbody'),
       title = el('span', id.replace(/\/(RGB|SHO|L)$/i, ''), 'cardtitle');
@@ -481,12 +481,14 @@ function update() {
   if (!problem && (v5 || v6) && catalog.checkpoints[form.elements.init_from.value] === false)
     problem = '尚未找到初始化权重，请完成上一阶段后刷新，或更改初始化方式。';
   $('hint').textContent = problem || warning;
+  $('workflowInfo').textContent = `${count.train} 组训练  /  ${count.val} 组验证  ·  ${form.elements.epochs.value || '—'} 轮`;
   const active = state?.active;
   for (const tile of $('pairGrid').children) {
     const id = tile.dataset.id;
     const role = split[id];
     if (tile.dataset.role === role) continue;
     tile.dataset.role = role;
+    tile.lastElementChild.textContent = roles[role];
     tile.title = `${id} · ${roles[role]} · 查看配对`;
     tile.setAttribute('aria-label', tile.title);
   }
@@ -525,6 +527,7 @@ function inputs() {
     const label = el('label', text);
     const input = el(key === 'device' ? 'select' : 'input');
     input.name = key;
+    if (key === 'epochs') input.oninput = update;
     if (key === 'device')
       for (const v of catalog.devices)
         input.add(new Option(v === 'auto' ? '自动 · ' + catalog.device.toUpperCase() : v.toUpperCase(), v));
@@ -570,6 +573,7 @@ function taskInfo() {
   form.elements.init_from.options[0].text = v6 ? '选择 V4 / V6 权重' : '从头训练';
   $('stageFields').hidden = $('styleSummary').hidden = !v5 && !v6;
   $('styleHint').hidden = !v5;
+  $('openFusion').hidden = tasks[task].strength === undefined;
   $('gradeHint').hidden = $('openV6').hidden = !v6;
   for (const field of $('stageFields').querySelectorAll('select,input')) field.disabled = !v5 && !v6;
   form.elements.patch.min = form.elements.patch.step = v5 ? 16 : 8;
@@ -750,7 +754,8 @@ function plot(id, rows, series) {
   ctx.font = '12px system-ui';
   const palette = getComputedStyle(canvas);
   const ink = token => palette.getPropertyValue('--' + token).trim();
-  ctx.fillStyle = ink('text-primary');
+  ctx.fillStyle = ink('text-muted');
+  ctx.font = '12px ' + ink('mono');
   const tip = canvas.nextElementSibling;
   tip.hidden = true;
   canvas.onpointermove = null;
@@ -773,7 +778,7 @@ function plot(id, rows, series) {
   }
   if (!series.length) return;
   const pad = Math.max((high - low) * 0.12, high * (scientific ? 0.02 : 0.0001), scientific ? 1e-12 : 1e-7);
-  low -= pad;
+  low = low >= 0 ? Math.max(0, low - pad) : low - pad;
   high += pad;
   const x = (i) => 72 + (width - 92) * (rows.length === 1 ? 0.5 : i / (rows.length - 1));
   const y = (v) => height - 30 - ((v - low) / (high - low)) * (height - 84);
@@ -793,8 +798,9 @@ function plot(id, rows, series) {
     const n = ticks === 1 ? 0 : Math.round((i * (rows.length - 1)) / (ticks - 1));
     ctx.fillText(rows[n].epoch, x(n) - 4, height - 8);
   }
-  series.forEach(([key, title, token], i) => {
-    ctx.fillStyle = ctx.strokeStyle = ink(token);
+  series.forEach(([key, title], i) => {
+    const line = ink(['curve-main', 'curve-secondary', 'curve-average'][i]);
+    ctx.strokeStyle = line;
     const left = (i * width) / series.length;
     ctx.setLineDash([[], [7, 3], [2, 3]][i]);
     ctx.lineWidth = 2;
@@ -802,8 +808,10 @@ function plot(id, rows, series) {
     ctx.moveTo(2 + left, 22);
     ctx.lineTo(17 + left, 22);
     ctx.stroke();
-    ctx.fillText(title, 21 + left, 27);
-    ctx.lineWidth = 2;
+    ctx.fillStyle = ink('text-primary');
+    ctx.fillText(title, 23 + left, 26, width / series.length - 25);
+    ctx.fillStyle = line;
+    ctx.lineWidth = 1.6;
     ctx.lineJoin = 'round';
     const curve = new Path2D();
     let last = -1;
@@ -837,12 +845,12 @@ function plot(id, rows, series) {
   };
 }
 const lossSeries = [
-  ['train_loss', '训练损失', 'status-warning'],
-  ['val_loss', '验证损失', 'status-success'],
+  ['train_loss', '训练损失'],
+  ['val_loss', '验证损失'],
 ];
 function gradientChart() {
   const term = $('gradientTerm').value;
-  if (term) plot('gradient', state.records, [[term, term.slice('train_grad_'.length), 'status-warning']]);
+  if (term) plot('gradient', state.records, [[term, term.slice('train_grad_'.length)]]);
 }
 $('gradientTerm').onchange = gradientChart;
 function charts() {
@@ -852,11 +860,11 @@ function charts() {
     return;
   }
   if (!state.job) return;
-  plot('loss', state.records, [...lossSeries, ['ema_val_loss', 'EMA 验证', 'text-strong']]);
+  plot('loss', state.records, [...lossSeries, ['ema_val_loss', 'EMA 验证']]);
   plot('mae', state.records, [
-    ['baseline_val_mae', '原图基准', 'text-primary'],
-    ['val_mae', '模型预测', 'status-warning'],
-    ['ema_val_mae', 'EMA 预测', 'text-strong'],
+    ['baseline_val_mae', '原图基准'],
+    ['val_mae', '模型预测'],
+    ['ema_val_mae', 'EMA 预测'],
   ]);
   $('v6Charts').hidden = state.job.options.task !== 'v6';
   if ($('v6Charts').hidden) return;
@@ -867,7 +875,7 @@ function charts() {
     }
   }
   $('gradientPanel').hidden = !terms.size;
-  plot('learningRate', state.records, [['lr', '学习率', 'text-strong']]);
+  plot('learningRate', state.records, [['lr', '学习率']]);
   if (terms.size) {
     const select = $('gradientTerm'), previous = select.value;
     select.replaceChildren(...Array.from(terms, (key) => new Option(key.slice('train_grad_'.length), key)));
@@ -875,10 +883,26 @@ function charts() {
     gradientChart();
   }
 }
-function previewImages(name, epoch) {
+function previewImages(name, epoch, unavailable) {
   return Object.entries({ light: '原图', prediction: '模型预测', truth: '参考图', residual: '残差 ×4' }).map(
-    ([kind, label]) => figure(imageUrl({ name, epoch, kind }), label, true),
+    ([kind, label]) => {
+      const item = figure(imageUrl({ name, epoch, kind }), label, true);
+      item.querySelector('img').onerror = () => {
+        if (item.isConnected) unavailable();
+      };
+      return item;
+    },
   );
+}
+function missingPreview() {
+  const pair = Object.keys(state.job.roles).find(id => state.job.roles[id] === 'val');
+  const message = el('p', '此轮预览不可用');
+  $('miniFrames').replaceChildren(message);
+  if (!pair || !catalog.pairs.some(item => item.id === pair)) return;
+  const ref = figure(imageUrl({ pair, kind: 'truth' }), `验证集参考图 · ${pair}`, true);
+  ref.className = 'referenceOnly';
+  ref.querySelector('img').onerror = () => ref.remove();
+  $('miniFrames').prepend(ref);
 }
 function frames() {
   const epoch = Number($('epoch').value) || state.records.at(-1)?.epoch,
@@ -890,7 +914,29 @@ function frames() {
     $('frames').replaceChildren(el('p', '等待首轮验证…'));
     return;
   }
-  $('frames').replaceChildren(...previewImages(name, epoch));
+  $('frames').replaceChildren(...previewImages(name, epoch, () => {
+    $('inspectEpoch').disabled = true;
+    $('frames').replaceChildren(el('p', '此轮预览不可用，可切换轮次查看。'));
+  }));
+}
+function epochHistory(records, best, options) {
+  const columns = [['epoch', '轮次'], ['train_loss', '训练损失'], ['val_loss', '验证损失'],
+    ['val_mae', '验证 MAE'], ['ema_val_loss', 'EMA 损失'], ['ema_val_mae', 'EMA MAE'], ['lr', '学习率']]
+    .filter(([key]) => records.some(row => Number.isFinite(row[key])));
+  $('recordCount').textContent = records.length ? `共 ${records.length} 轮 · 最新在前` : '等待首轮数据';
+  $('epochHead').closest('.epochTable').hidden = !records.length;
+  $('epochHead').replaceChildren(...columns.map(([, label]) => el('th', label)));
+  $('epochRows').replaceChildren(...records.slice().reverse().map(row => {
+    const tr = el('tr');
+    if (row === best) tr.className = 'best';
+    for (const [key] of columns) {
+      const value = row[key];
+      tr.append(el('td', !Number.isFinite(value) ? '—' : key === 'epoch' ? `#${value}` :
+        key === 'lr' ? value.toExponential(3) : value.toFixed(6)));
+    }
+    return tr;
+  }));
+  $('configSummary').textContent = `${options.patch} × ${options.patch}  ·  Batch ${options.batch}  ·  ${options.steps} 步 / 轮`;
 }
 function render() {
   const { job, records, logs, active, names } = state;
@@ -915,7 +961,7 @@ function render() {
       chartKey = key;
       $('frameLabel').textContent = last ? `${job.name} · #${last.epoch}` : '等待验证';
       $('miniFrames').replaceChildren(
-        ...(last ? previewImages(job.name, last.epoch) : [el('p', '首轮验证后显示四图对比')]),
+        ...(last ? previewImages(job.name, last.epoch, missingPreview) : [el('p', '首轮验证后显示四图对比')]),
       );
       $('lossValues').replaceChildren(
         ...(last ? lossSeries.map(([k, title]) => el('span', `${title} ${last[k].toFixed(5)}`)) : []),
@@ -1005,8 +1051,10 @@ function render() {
   }
   if (epochList !== key) {
     epochList = key;
+    epochHistory(records, best, job.options);
     const s = $('epoch'),
       old = s.dataset.job === job.name ? s.value : '';
+    if (s.dataset.job !== job.name) $('rawLog').open = !records.length || ['error', 'failed'].includes(job.status);
     s.dataset.job = job.name;
     s.replaceChildren(
       new Option(current ? `最新 · 第 ${current} 轮` : '等待预览', ''),
@@ -1082,11 +1130,11 @@ const viewport = $('viewport'),
 const compact = matchMedia('(max-width:760px)');
 const view = { x: 0, y: 0, scale: 1 };
 const edges = [
-  ['pairsOut', 'pairsIn', 'blue'],
-  ['batchOut', 'batchIn', 'violet'],
-  ['modelOut', 'modelIn', 'amber'],
-  ['framesOut', 'framesIn', 'rose'],
-  ['statsOut', 'statsIn', 'aqua'],
+  ['pairsOut', 'pairsIn'],
+  ['batchOut', 'batchIn'],
+  ['modelOut', 'modelIn'],
+  ['framesOut', 'framesIn'],
+  ['statsOut', 'statsIn'],
 ];
 function bounds() {
   const x = Math.min(...nodes.map((n) => n.offsetLeft));
@@ -1130,7 +1178,7 @@ function drawGraph() {
   if (compact.matches || $('setup').hidden) return;
   form.style.transform = `translate(${view.x}px,${view.y}px) scale(${view.scale})`;
   viewport.style.backgroundPosition = `${view.x}px ${view.y}px`;
-  viewport.style.backgroundSize = `${22 * view.scale}px ${22 * view.scale}px`;
+  viewport.style.backgroundSize = `${32 * view.scale}px ${32 * view.scale}px`;
   $('scale').textContent = Math.round(view.scale * 100) + '%';
   const origin = form.getBoundingClientRect();
   function port(id) {
@@ -1143,7 +1191,7 @@ function drawGraph() {
   edges.forEach(([a, b], i) => {
     const [x, y] = port(a),
       [u, v] = port(b),
-      bend = Math.max(42, Math.abs(u - x) * 0.55);
+      bend = Math.max(36, Math.abs(u - x) * 0.64);
     $('wires').children[i].setAttribute('d', `M${x},${y} C${x + bend},${y} ${u - bend},${v} ${u},${v}`);
   });
   drawMap();
@@ -1170,15 +1218,8 @@ function position(node, x, y) {
   node.style.top = Math.round(y) + 'px';
 }
 function initGraph() {
-  for (const [a, b, tone] of edges) {
-    const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
-    path.classList.add(tone);
-    path.style.stroke = 'var(--tone)';
-    $('wires').append(path);
-    const color = getComputedStyle(path).getPropertyValue('--tone');
-    for (const id of [a, b]) $(id).style.setProperty('--wire', color);
-  }
-  const storageKey = 'astrophotonet.node-layout.v1';
+  $('wires').replaceChildren(...edges.map(() => document.createElementNS('http://www.w3.org/2000/svg', 'path')));
+  const storageKey = 'astrophotonet.node-layout.v2';
   function layout(saved) {
     for (const node of nodes) {
       const pos = saved?.[node.id];
@@ -1218,6 +1259,10 @@ function initGraph() {
       n.classList.toggle('picked', n === node);
       n.style.zIndex = n === node ? 1 : 0;
     }
+    edges.forEach(([a, b], i) => {
+      const linked = !!node && (node.contains($(a)) || node.contains($(b)));
+      for (const part of [$(a), $(b), $('wires').children[i]]) part.classList.toggle('linked', linked);
+    });
     if (node && !e.target.closest('h2')) return;
     drag = {
       node,
@@ -1259,7 +1304,6 @@ function initDashboard() {
       if (!pair.issue && pair.mode !== 'L') fusionPair.add(new Option(pair.id, pair.id));
     }
     fusionPair.disabled = !fusionPair.length;
-    $('openFusion').disabled = false;
     $('openLayers').disabled = !catalog.pairs.length;
     inputs();
     reset();

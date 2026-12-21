@@ -10,7 +10,6 @@ const renderUrl = (q) => '/api/render-image?' + new URLSearchParams(q);
 const viewer = $('photoStage');
 const weights = $('weights');
 let config, source, job, posting = false, uploadPending = false, multiplier = 1;
-const sources = new Map(), results = new Map();
 const renderBusy = () => posting || job?.status === 'running';
 
 function timeline(list, titles, current) {
@@ -164,47 +163,15 @@ function notifyRender(message = '') {
   $('renderError').hidden = !message;
   $('renderError').textContent = message;
 }
-function addSource(item, first = false) {
-  const b = el('button'), img = el('img'), text = el('span');
-  const shortId = item.id.replace(/\/RGB$/, '').replace(/^m8_t1p1$/, 'M8');
-  const title = item.name || (Object.hasOwn(targets, item.field) ? `${shortId} ${targets[item.field]}` : item.id);
-  img.alt = '';
-  img.loading = 'lazy';
-  img.src = item.upload ? renderUrl({source:item.id}) : imageUrl({pair:item.id,kind:'light'});
-  text.append(el('strong', title), el('small', `${item.width} × ${item.height}`));
-  b.append(img, text);
-  b.title = title;
-  b.onclick = () => selectSource(item.id);
-  sources.set(item.id, {...item, title, button:b});
-  if (first) $('sourceList').prepend(b); else $('sourceList').append(b);
-}
-function filterSources() {
-  const query = $('searchSource').value.toLowerCase().trim();
-  let count = 0;
-  for (const item of sources.values()) {
-    item.button.hidden = !item.title.toLowerCase().includes(query);
-    if (!item.button.hidden) count++;
-  }
-  $('sourceCount').textContent = count;
-}
-function selectSource(id) {
-  source?.button.classList.remove('on');
-  source = sources.get(id);
-  toggleNative(false);
-  source?.button.classList.add('on');
-  notifyRender();
-  showSource();
-  refreshActions();
-}
+const desk = $('desk');
 function showSource(resetView = true) {
   if (epochDialog.open) return;
-  if (!source) { imageStatus(); return; }
-  $('subject').textContent = source.title;
+  desk.classList.toggle('awaiting', !source);
+  if (!source) return;
+  $('subject').textContent = source.name;
   $('dimensions').textContent = `${source.width} × ${source.height} · RGB${source.depth ? ' ' + source.depth + ' bit' : ''}`;
-  $('currentLayers').hidden = !!source.upload;
-  const result = results.get(source.id);
+  const result = job?.source === source.id ? job : null;
   const urls = {source:renderUrl({source:source.id})};
-  if (!source.upload) urls.truth = renderUrl({source:source.id,kind:'truth'});
   const links = [];
   for (const kind of result?.outputs ?? []) {
     urls[kind] = renderUrl({id:result.id, kind});
@@ -214,35 +181,47 @@ function showSource(resetView = true) {
     links.push(a);
   }
   $('downloads').replaceChildren(...links);
+  $('viewModes').hidden = !links.length;
   setFrames(urls, 'source', Object.keys(urls).at(-1), resetView);
   showProgress();
 }
-$('currentLayers').onclick = () => {
-  $('layerPair').value = source.id;
-  $('layerKind').value = 'light';
-  $('openLayers').click();
-};
-$('searchSource').oninput = filterSources;
-$('importImage').onclick = () => $('uploadFile').click();
-$('uploadFile').onchange = async e => {
+$('replaceImage').onclick = $('importImage').onclick = () => $('uploadFile').click();
+$('uploadFile').onchange = e => {
   const file = e.target.files[0];
-  if (!file) return;
   e.target.value = '';
+  if (file) importSource(file);
+};
+desk.ondragover = e => {
+  if (!e.dataTransfer.types.includes('Files')) return;
+  e.preventDefault();
+  if (!renderBusy() && !uploadPending) desk.classList.add('dropping');
+};
+desk.ondragleave = e => {
+  if (!desk.contains(e.relatedTarget)) desk.classList.remove('dropping');
+};
+desk.ondrop = e => {
+  e.preventDefault();
+  desk.classList.remove('dropping');
+  if (renderBusy() || uploadPending) return;
+  if (e.dataTransfer.files.length !== 1) return notifyRender('请一次拖入一张 PNG 图片');
+  importSource(e.dataTransfer.files[0]);
+};
+async function importSource(file) {
+  if (!config || renderBusy() || uploadPending) return;
   uploadPending = true;
+  notifyRender();
   refreshActions();
   try {
     if (file.size > 128 * 1024 * 1024) throw new Error('PNG 文件不得超过 128 MiB');
     const response = await fetch('/api/upload', {method:'POST', headers:{'Content-Type':'image/png'}, body:file});
     const item = await response.json();
     if (!response.ok) throw new Error(item.error);
-    addSource({...item,name:file.name,upload:true}, true);
-    $('searchSource').value = '';
-    filterSources();
-    $('sourceList').scrollTop = 0;
-    selectSource(item.id);
+    source = {...item, name:file.name};
+    toggleNative(false);
+    showSource();
   } catch (e) { notifyRender(e.message); }
   finally { uploadPending = false; refreshActions(); }
-};
+}
 
 function applyLook(values = config.presets[$('look').value]) {
   for (const [name, value] of Object.entries(values)) {
@@ -281,14 +260,11 @@ function refreshActions() {
   $('runRender').querySelector('span').textContent = train ? '训练占用中' : posting ? '正在提交…' : uploadPending ? '正在导入…' : srOnly ? '开始超分' : multiplier > 1 ? '推理并超分' : '开始推理';
   $('renderLive').classList.toggle('active', !!busy);
   $('resetRender').disabled = !!busy;
-  $('currentLayers').disabled = !source;
-  $('nativeView').disabled = !source;
-  $('importImage').disabled = busy || uploadPending;
+  $('importImage').disabled = $('replaceImage').disabled = busy || uploadPending;
   $('parameters').inert = !!busy;
-  $('sourceList').inert = !!busy;
 }
 function showProgress() {
-  const current = job?.source === source?.id ? job : results.get(source?.id);
+  const current = job?.source === source?.id ? job : null;
   const model = current?.model ?? weights.value, scale = current?.scale ?? multiplier;
   const keys = ['load', ...(model ? ['infer','save'] : []), ...(scale > 1 ? ['sr'] : []), 'done'];
   const running = current?.status === 'running', finished = current?.status === 'done';
@@ -309,7 +285,7 @@ function showProgress() {
   } else if (finished) {
     detail.textContent = config.models.find(m => m.id === model)?.label || 'AstroSR';
   } else if (current) detail.textContent = current.message;
-  else detail.textContent = !source ? '等待导入 PNG' : source.upload ? '预览为原始输入' : '参考图来自配对数据，非推理结果';
+  else detail.textContent = !source ? '等待导入 PNG' : '当前显示原图，处理完成后自动对比';
 }
 function setModeOptions() {
   if (!weights.value && multiplier === 1) multiplier = 2;
@@ -317,10 +293,7 @@ function setModeOptions() {
   showProgress();
 }
 function defaults() {
-  const initialPath = catalog.options.init_from?.replaceAll('\\', '/');
-  const initial = config.models.find(m => m.task === catalog.options.task && initialPath?.endsWith('/' + m.label.split(' · ').at(-1)))
-    || config.models.find(m => m.task === 'v6' && m.label.endsWith('/best_ema.pt')) || config.models[0];
-  weights.value = initial?.id ?? '';
+  weights.value = config.models[0]?.id ?? '';
   $('compute').value = 'auto';
   $('look').value = 'natural';
   $('renderTile').value = 512;
@@ -359,8 +332,7 @@ function receive(next) {
   job = next;
   if (!job) return;
   const changed = prev?.id !== job.id || prev.outputs.length !== job.outputs.length;
-  if (job.outputs.length) results.set(job.source,job);
-  if (changed && source?.id === job.source && job.outputs.length) showSource(false);
+  if (changed && source?.id === job.source) showSource(false);
   if (job.status === 'error') notifyRender(job.message);
   showProgress();
   refreshActions();
@@ -381,7 +353,7 @@ async function checkRender() {
 }
 $('inspector').onsubmit = async e => {
   e.preventDefault();
-  if (renderBusy() || !source) return;
+  if (renderBusy() || uploadPending || !source) return;
   const controls = {};
   if (weights.selectedOptions[0].dataset.task === 'v6' && $('look').value === 'custom') {
     for (const key of Object.keys(namesOfKnobs)) controls[key] = $('knob-' + key).valueAsNumber;
@@ -397,7 +369,6 @@ $('inspector').onsubmit = async e => {
   clearTimeout(pollRenderTimer);
   try {
     const next = await api('render',data);
-    if (results.delete(source.id)) showSource(false);
     receive(next);
   } catch (e) { notifyRender(e.message); }
   finally { posting = false; refreshActions(); }
@@ -439,16 +410,8 @@ async function initStudio() {
   }
   createKnobs();
   defaults();
-  const pairs = catalog.pairs.filter(p => !p.issue && p.mode === 'RGB');
-  const preferred = pairs.find(p => p.id === 'm8_t1p1') || pairs.find(p => p.width > p.height) || pairs[0];
-  if (preferred) addSource(preferred);
-  for (const pair of pairs) if (pair !== preferred) addSource(pair);
-  if (last && !sources.has(last.source)) {
-    addSource({id:last.source,upload:true,name:'上次导入',width:last.width,height:last.height},true);
-  }
-  filterSources();
-  selectSource(last && sources.has(last.source) ? last.source : preferred?.id);
-  if (last) {
+  if (last?.status === 'running' && last.source.startsWith('upload-')) {
+    source = {id:last.source, name:'正在处理的图片', width:last.width, height:last.height};
     if (!last.model || options.models.some(m => m.id === last.model)) weights.value = last.model;
     const o = last.options;
     $('look').value = o.preset;

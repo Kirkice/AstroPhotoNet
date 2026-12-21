@@ -16,7 +16,6 @@
       <symbol id="splitIcon" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="3"/><path d="M12 2v20m-4-11-2 1 2 1m8-2 2 1-2 1"/></symbol>
       <symbol id="uploadIcon" viewBox="0 0 24 24"><path d="M4 15v5h16v-5m-8 0V3M7 8l5-5 5 5"/></symbol>
       <symbol id="playIcon" viewBox="0 0 24 24"><path d="M6 4v16l14-8z" fill="currentColor"/></symbol>
-      <symbol id="lensIcon" viewBox="0 0 24 24"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></symbol>
       <symbol id="graph" viewBox="0 0 24 24">
         <rect x="2" y="3" width="7" height="6" rx="1" />
         <rect x="15" y="15" width="7" height="6" rx="1" />
@@ -49,6 +48,7 @@
       <div class="brand">
         <img src="/logo.svg" width="36" height="36" alt="" />
         AstroPhotoNet <span>Studio</span>
+        <small>by Kirk</small>
       </div>
       <nav>
         <button id="setupTab">
@@ -58,9 +58,6 @@
           <svg><use href="#chart" /></svg>训练监控<i id="live"></i>
         </button>
         <button id="renderTab" class="selected"><svg><use href="#splitIcon"/></svg>推理与超分<i id="renderLive"></i></button>
-        <button id="openFusion" aria-haspopup="dialog" disabled>
-          <svg><use href="#layers" /></svg>图层融合
-        </button>
       </nav>
       <span class="device"><i></i><span id="machine">连接中</span></span>
       <button id="start" class="primary" type="submit" form="form" disabled hidden>开始训练</button>
@@ -68,20 +65,22 @@
     <main>
       <p class="error" id="error" role="alert" hidden></p>
       <section id="studio" aria-label="推理与超分工作台">
-        <aside id="sources">
-          <h2><svg><use href="#layers"/></svg>影像库 <small id="sourceCount"></small></h2>
-          <button id="importImage" class="secondary"><svg><use href="#uploadIcon"/></svg>导入 PNG</button>
-          <input id="uploadFile" type="file" accept="image/png" hidden />
-          <label id="searchField"><svg><use href="#lensIcon"/></svg><input type="search" id="searchSource" placeholder="搜索天体或文件" aria-label="搜索天体或文件"/></label>
-          <div id="sourceList" aria-label="输入图像"></div>
-          <button id="currentLayers"><svg><use href="#layers"/></svg>查看图层分解</button>
-        </aside>
-        <div id="desk">
-          <div class="bar">
-            <div class="subject"><strong id="subject">选择输入图像</strong><span id="dimensions"></span></div>
-            <div class="seg" id="viewModes">
+        <div id="desk" class="awaiting">
+          <input id="uploadFile" type="file" accept="image/png,.png" hidden />
+          <div class="bar inputBar">
+            <div class="subject"><strong id="subject">输入图像</strong><span id="dimensions"></span></div>
+            <button id="replaceImage" class="secondary"><svg><use href="#uploadIcon"/></svg>更换图片</button>
+            <div class="seg" id="viewModes" hidden>
               <button data-mode="single">单图</button><button data-mode="wipe" class="on">滑动对比</button><button data-mode="side">并排</button>
             </div>
+          </div>
+          <div id="dropArea">
+            <button id="importImage">
+              <svg><use href="#uploadIcon"/></svg>
+              <strong>拖入一张 PNG，或点击选择图片</strong>
+              <span>8 / 16 位 RGB · 最多 4000 万像素 · 最大 128 MiB</span>
+              <span class="primary">选择图片</span>
+            </button>
           </div>
           <div id="photoStage">
             <div class="imagePlane"><img id="leftImage" draggable="false" alt="对比左图"/></div>
@@ -138,7 +137,8 @@
       </section>
       <section id="setup" aria-label="训练工作流" hidden>
         <div class="projectbar">
-          <strong>训练工作流</strong><span class="divider">/</span><span>PNG · <span id="architecture"></span></span>
+          <strong>训练工作流</strong><span class="divider">/</span><span id="architecture"></span>
+          <span id="workflowInfo"></span>
           <button id="reset" title="恢复默认参数和数据集">
             <svg><use href="#restart" /></svg>重置参数
           </button>
@@ -146,7 +146,7 @@
         <div id="viewport">
           <form id="form">
             <svg id="wires" aria-hidden="true"></svg>
-            <article class="node blue" id="dataNode" data-x="0" data-y="28">
+            <article class="node" id="dataNode" data-x="0" data-y="0">
               <h2>
                 <svg><use href="#layers" /></svg>配对数据集 <small>01</small>
               </h2>
@@ -154,11 +154,11 @@
                 <span></span><span>图像对<i id="pairsOut"></i></span>
               </div>
               <div class="body">
-                <div id="pairGrid" aria-label="全部配对数据"></div>
                 <div class="counts">
                   <span>训练 <b id="ntrain"></b></span><span>验证 <b id="nval"></b></span
                   ><span>排除 <b id="noff"></b></span>
                 </div>
+                <div id="pairGrid" aria-label="全部配对数据"></div>
                 <button type="button" class="secondary wide" id="styleSummary" aria-haspopup="dialog" hidden></button>
                 <div class="row dataActions">
                   <button class="secondary wide" id="manage" type="button">
@@ -170,7 +170,7 @@
                 </div>
               </div>
             </article>
-            <article class="node violet" id="cropNode" data-x="334" data-y="0">
+            <article class="node" id="cropNode" data-x="368" data-y="0">
               <h2>
                 <svg><use href="#expand" /></svg>裁块与采样 <small>02</small>
               </h2>
@@ -182,7 +182,7 @@
                 <div class="fixed">数据增强 <b>旋转 + 翻转</b></div>
               </div>
             </article>
-            <article class="node amber" id="modelNode" data-x="334" data-y="308">
+            <article class="node" id="modelNode" data-x="368" data-y="288">
               <h2>
                 <svg><use href="#chip" /></svg>模型与损失 <small>03</small>
               </h2>
@@ -193,10 +193,13 @@
                 <label>任务<select name="task" aria-label="训练任务" aria-describedby="taskHint"></select></label>
                 <p id="taskHint" role="status"></p>
                 <div id="modelFields"></div>
+                <button id="openFusion" type="button" class="secondary wide" aria-haspopup="dialog" hidden>
+                  <svg><use href="#layers" /></svg>独立专家融合对照
+                </button>
                 <div class="fixed">输入 / 输出 <b id="modelIO"></b></div>
               </div>
             </article>
-            <article class="node green" id="trainerNode" data-x="668" data-y="84">
+            <article class="node" id="trainerNode" data-x="732" data-y="42">
               <h2>
                 <svg><use href="#sliders" /></svg>训练控制器 <small>04</small>
               </h2>
@@ -226,7 +229,7 @@
                 <p id="output"></p>
               </div>
             </article>
-            <article class="node rose" id="resultNode" data-x="1030" data-y="0">
+            <article class="node" id="resultNode" data-x="1132" data-y="0">
               <h2>
                 <svg><use href="#pic" /></svg>验证预览 <small>05</small>
               </h2>
@@ -235,7 +238,7 @@
               </div>
               <div class="body"><div id="miniFrames"></div></div>
             </article>
-            <article class="node aqua" id="traceNode" data-x="1030" data-y="392">
+            <article class="node" id="traceNode" data-x="1132" data-y="390">
               <h2>
                 <svg><use href="#chart" /></svg>损失追踪 <small>06</small>
               </h2>
@@ -359,12 +362,12 @@
       </dialog>
       <dialog id="fusionPanel" class="aqua" aria-labelledby="fusionTitle" aria-describedby="fusionHelp">
         <div class="layerToolbar">
-          <h2 id="fusionTitle"><svg><use href="#layers" /></svg>图层融合</h2>
+          <h2 id="fusionTitle"><svg><use href="#layers" /></svg>独立专家融合对照</h2>
           <label>输入图像对<select id="fusionPair" autofocus></select></label>
           <button class="close" aria-label="关闭图层融合">×</button>
         </div>
         <p id="fusionHelp">
-          从 light.png 生成软蒙版。这里只列出单独训练的专家，不含联合模型。请选择与输入同为 RGB 或同为 SHO 的 best.pt。强度为零时保留原图。
+          此工具仅用于对照单独训练的专家模型。V4 和 V6.5 已在网络内部自动融合，无需此步骤。请选择与输入同为 RGB 或同为 SHO 的 best.pt。强度为零时保留原图。
         </p>
         <div id="fusionExperts" hidden></div>
         <div class="row fusionActions">
@@ -380,8 +383,7 @@
       <section id="monitor" hidden>
         <div class="intro">
           <div>
-            <span class="eyebrow">TRAINING MONITOR</span>
-            <h1>训练监控</h1>
+            <h1>训练监控 <span class="eyebrow">TRAINING MONITOR</span></h1>
             <p id="status"></p>
           </div>
           <div class="controls">
@@ -437,12 +439,21 @@
             </div>
             <div id="frames"></div>
           </section>
-          <details class="panel" open>
-            <summary>训练日志</summary>
-            <pre id="logs"></pre>
-          </details>
+          <section class="panel history">
+            <div class="row"><h2>训练日志</h2><span id="recordCount"></span></div>
+            <div class="epochTable" tabindex="0" aria-label="逐轮训练指标">
+              <table>
+                <thead><tr id="epochHead"></tr></thead>
+                <tbody id="epochRows"></tbody>
+              </table>
+            </div>
+            <details id="rawLog">
+              <summary>原始日志</summary>
+              <pre id="logs"></pre>
+            </details>
+          </section>
           <details class="panel">
-            <summary>本次配置</summary>
+            <summary>本次配置 <span id="configSummary"></span></summary>
             <pre id="settings"></pre>
           </details>
         </div>

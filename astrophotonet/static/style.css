@@ -217,9 +217,8 @@ nav .selected {
 .divider {
   color: var(--text-muted);
 }
-#reset {
-  margin-left: auto;
-}
+#workflowInfo { margin-left: auto; font: 12px var(--mono); color: var(--text-primary); }
+#reset { border-left: 1px solid var(--border-control); padding: 3px 12px; color: var(--text-primary); }
 #reset svg {
   width: 14px;
 }
@@ -259,8 +258,8 @@ nav .selected {
   user-select: none;
   cursor: grab;
   background-color: var(--bg-page);
-  background-image: radial-gradient(circle, var(--border-subtle) 1px, transparent 1.2px);
-  background-size: 22px 22px;
+  background-image: linear-gradient(#222 1px, transparent 1px), linear-gradient(90deg, #222 1px, transparent 1px);
+  background-size: 32px 32px;
 }
 #form {
   position: absolute;
@@ -273,10 +272,11 @@ nav .selected {
   width: 1px;
   height: 1px;
   pointer-events: none;
-  stroke-width: 3;
+  stroke: var(--border-focus);
+  stroke-width: 2;
   stroke-linecap: round;
-  opacity: 0.9;
 }
+#wires .linked { stroke: var(--accent-hover); stroke-width: 2.5; }
 #viewport.dragging,
 #viewport.dragging h2 {
   cursor: grabbing;
@@ -348,10 +348,12 @@ nav .selected {
   --tone: var(--text-primary);
 }
 .node {
+  --tone: var(--text-primary);
+  --text-muted: #a0a0a0;
   position: absolute;
-  width: 254px;
+  width: 292px;
   background: var(--bg-panel);
-  border: 1px solid var(--border-subtle);
+  border: 1px solid var(--border-control);
   border-radius: 4px;
   cursor: auto;
 }
@@ -360,8 +362,9 @@ nav .selected {
   outline-offset: 2px;
 }
 .node h2 {
-  height: 41px;
-  padding: 0 15px;
+  height: 42px;
+  padding: 0 14px;
+  font-size: 15px;
   cursor: grab;
   background: var(--bg-table-header);
   border-radius: 4px 4px 0 0;
@@ -376,17 +379,20 @@ nav .selected {
 .node h2 small {
   margin-left: auto;
   color: var(--tone);
-  font: 12px var(--mono);
-  opacity: 0.85;
+  font: 11px var(--mono);
+  padding: 2px 6px;
+  border: 1px solid var(--border-control);
+  border-radius: 3px;
 }
 h2 {
   font-weight: 600;
   font-size: 15px;
 }
 .ports {
-  height: 27px;
+  height: 26px;
   padding: 0 14px;
-  color: var(--text-primary);
+  background: var(--bg-list);
+  color: var(--text-muted);
   font-size: 12px;
 }
 .ports span {
@@ -397,8 +403,8 @@ h2 {
   width: 12px;
   height: 12px;
   border-radius: 50%;
-  background: var(--wire, var(--tone));
-  border: 1px solid var(--bg-page);
+  background: var(--bg-page);
+  border: 2px solid var(--text-primary);
   top: 50%;
   transform: translateY(-50%);
 }
@@ -407,43 +413,35 @@ h2 {
 }
 .ports span:last-child i {
   right: -21px;
+  background: var(--text-primary);
 }
+.ports i.linked { border-color: var(--accent-hover); }
+.ports span:last-child i.linked { background: var(--accent-hover); }
 .ports button {
   font-size: 12px;
   color: var(--tone);
 }
 .body {
-  padding: 7px 13px 14px;
+  padding: 12px 14px;
   position: relative;
 }
-#trainerNode {
-  width: 278px;
-}
+#dataNode { width: 296px; }
+#trainerNode { width: 328px; }
 #traceNode,
-#resultNode {
-  width: 300px;
-}
+#resultNode { width: 320px; }
 .node label,
 .fixed {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  height: 33px;
-  border-radius: 4px;
-  padding: 0 10px;
+  height: 30px;
   font-size: 13px;
-  background: var(--bg-input);
   color: var(--text-primary);
-  margin-bottom: 7px;
-  border: 1px solid var(--border-subtle);
+  margin-bottom: 5px;
 }
-.node label:focus-within {
-  border-color: var(--tone);
-}
-.fixed {
-  background: none;
-  border: none;
-}
+.node label:focus-within { color: var(--text-strong); }
+.fixed { color: var(--text-muted); font-size: 12px; }
+#stageFields, #fields { margin-bottom: 12px; padding-bottom: 6px; border-bottom: 1px solid var(--border-subtle); }
 .fixed:last-child {
   margin-bottom: 0;
 }
@@ -460,18 +458,16 @@ select {
   max-width: 100%;
 }
 .node :is(input, select) {
-  border: none;
-  background: transparent;
   width: 56%;
+  height: 30px;
   font: 14px var(--mono);
   color: var(--text-strong);
-  padding: 0;
+  padding: 4px 8px;
+  border-radius: 3px;
   text-align: right;
 }
-.node select {
-  font: 13px inherit;
-  background: var(--bg-input);
-}
+.node select { font: inherit; text-overflow: ellipsis; }
+#trainerNode :is(input, select):not([name=name]) { width: 66%; }
 #stageFields select {
   width: 68%;
   font: inherit;
@@ -555,9 +551,8 @@ select {
   color: var(--tone);
 }
 #taskHint {
-  margin: 0 0 10px;
-  padding-inline: 4px;
-  color: var(--text-primary);
+  margin: 8px 0 12px;
+  color: var(--text-muted);
   font-size: 12px;
 }
 .node .exp {
@@ -590,62 +585,32 @@ select {
   overflow: hidden;
 }
 #pairGrid {
-  display: grid;
-  max-height: 470px;
+  max-height: 398px;
+  margin: 10px 0 12px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 3px;
+  background: var(--bg-list);
   overflow-y: auto;
   overscroll-behavior: contain;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 6px;
+  scrollbar-width: thin;
 }
 .pairTile {
-  position: relative;
-  height: 62px;
-  border-radius: 4px;
-  overflow: hidden;
-  background: var(--bg-page);
-  --marker: var(--text-muted);
-}
-.pairTile[data-role='train'] {
-  --marker: var(--text-strong);
-}
-.pairTile[data-role='val'] {
-  --marker: var(--text-primary);
-}
-.pairTile[data-role='val']::after {
-  border-radius: 0;
-  transform: rotate(45deg);
-}
-.pairTile[data-role='off']::after {
-  height: 2px;
-  top: 9px;
-}
-.pairTile img {
+  display: grid;
   width: 100%;
-  height: 100%;
-  object-fit: cover;
-  filter: brightness(1.55);
-}
-.pairTile::after {
-  content: '';
-  position: absolute;
-  top: 6px;
-  right: 6px;
-  width: 7px;
-  height: 7px;
-  background: var(--marker);
-  border-radius: 50%;
-}
-.pairTile span {
-  position: absolute;
-  inset: auto 0 0;
-  padding: 12px 6px 5px;
-  background: #0009;
+  grid-template-columns: 46px minmax(0,1fr) auto;
+  gap: 10px;
+  align-items: center;
+  height: 50px;
+  padding: 6px 9px;
   text-align: left;
-  font: 11px var(--mono);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  border-bottom: 1px solid var(--border-subtle);
 }
+.pairTile:hover { background: var(--bg-row-hover); }
+.pairTile img { width: 46px; height: 36px; object-fit: cover; border-radius: 2px; filter: brightness(1.45); }
+.pairTile span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pairTile small { font-size: 11px; color: var(--text-muted); }
+.pairTile[data-role=val] small { color: var(--text-strong); border-bottom: 1px solid var(--border-focus); }
+.pairTile[data-role=off] span { color: var(--text-muted); }
 .tag,
 .expand,
 #miniFrames figcaption {
@@ -656,15 +621,10 @@ select {
   color: var(--text-strong);
   font: 11px var(--mono);
 }
-.counts {
-  font-size: 12px;
-  color: var(--text-muted);
-  padding: 10px 3px 15px;
-}
-.counts b {
-  font: 14px var(--mono);
-  color: var(--text-strong);
-}
+.counts { font-size: 12px; color: var(--text-muted); gap: 0; }
+.counts span { flex: 1; text-align: center; }
+.counts span + span { border-left: 1px solid var(--border-control); }
+.counts b { display: block; font: 20px var(--mono); color: var(--text-strong); margin-top: 2px; }
 .wide {
   width: 100%;
   justify-content: center;
@@ -720,17 +680,10 @@ select {
   white-space: nowrap;
   text-overflow: ellipsis;
 }
-#trace {
-  height: 133px;
-}
-#lossValues {
-  margin-top: 8px;
-  font: 12px var(--mono);
-  color: var(--status-warning);
-}
-#lossValues span + span {
-  color: var(--status-success);
-}
+#trace { height: 160px; }
+#lossValues { border-top: 1px solid var(--border-subtle); padding-top: 10px; margin-top: 8px; font: 12px var(--mono); }
+#miniFrames .referenceOnly { grid-column: 1/-1; align-self: center; height: auto; }
+#miniFrames .referenceOnly img { height: 195px; object-fit: contain; background: var(--bg-list); filter: none; }
 #monitor {
   width: min(1320px, 94%);
   margin: auto;
@@ -1337,9 +1290,10 @@ dialog::backdrop {
   #start:before {
     display: none;
   }
-  .projectbar {
-    padding: 0 12px;
-  }
+  .projectbar { padding: 0 12px; }
+  #reset { margin-left: auto; }
+  .ports i { display: none; }
+  #miniFrames .referenceOnly { aspect-ratio: auto; }
   #viewport {
     height: auto;
     touch-action: auto;
@@ -1356,6 +1310,7 @@ dialog::backdrop {
     transform: none !important;
   }
   .node,
+  #dataNode,
   #trainerNode,
   #traceNode,
   #resultNode {

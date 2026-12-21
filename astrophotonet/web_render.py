@@ -20,6 +20,7 @@ from .v6 import ARCHITECTURE, BASELINE, LEGACY, checkpoint_architecture
 from .v6.controls import KNOBS, PRESETS
 
 V4 = Path(__file__).resolve().parents[1] / 'models' / 'joint-asinh-v4-191.pt'
+BUILTINS = (V4.with_name('v6-nebula-55-epoch8.pt'), V4)
 
 
 @lru_cache(maxsize=256)
@@ -48,7 +49,7 @@ def models(paths):
         tasks = _tasks(path, path.stat().st_mtime_ns)
         for task in tasks:
             name = f'{path.parent.name}/{path.name}'
-            key = f'{task}:{"builtin" if path == V4 else "run"}:{name}'
+            key = f'{task}:{"builtin" if path in BUILTINS else "run"}:{name}'
             mode = 'V4 → V6' if task == 'v6' and 'joint' in tasks else task.upper()
             result[key] = (dict(id=key, label=f'{mode} · {name}', task=task), path)
     return result

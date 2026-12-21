@@ -170,8 +170,8 @@ Open [127.0.0.1:8877](http://127.0.0.1:8877/). If you have weights, start at ste
 
 1. **Training configuration**: Check the split, sampling, losses, initial weights and run name on the node canvas.
 2. **Training monitor**: Track training, validation, EMA and checkpoint writes. Compare the input, prediction, reference and residual at any saved epoch. Open a saved Joint or V6 RGB run directly in the inference view.
-3. **Inference and super-resolution**: Choose a library image or import an 8/16-bit RGB PNG (up to 128 MiB and 40 megapixels). Select weights, device, tile settings and V6 style controls. Keep native resolution or upscale by 1.5×, 2×, 3× or 4×. Choose AstroSR alone to bypass restoration.
-4. **Inspect and export**: Paired images initially show the input and reference. Switch between single, wipe and side-by-side views, load native resolution on demand and download separate 16-bit PNGs for restoration and upscaling.
+3. **Inference and super-resolution**: Drop or select your own 8/16-bit RGB PNG (up to 128 MiB and 40 megapixels). Select weights, device, tile settings and V6 style controls. Keep native resolution or upscale by 1.5×, 2×, 3× or 4×. Choose AstroSR alone to bypass restoration. The viewer shows the original until processing produces an output, then opens a before/after comparison.
+4. **Inspect and export**: Switch between single, wipe and side-by-side views, load native resolution on demand and download separate 16-bit PNGs for restoration and upscaling. V4 and V6.5 blend branches automatically. Manual blending is available only when configuring a standalone expert in the training workspace.
 
 Training, fusion and rendering share one job slot. Closing the browser leaves jobs running; stopping the server interrupts them. Imports and results remain in `.web/uploads/` and `.web/renders/` under the runs directory. Large upscale factors can consume substantial disk space.
 
