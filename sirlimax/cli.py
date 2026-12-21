@@ -6,7 +6,8 @@ from pathlib import Path
 import torch
 
 from .data import prepare_pair
-from .images import PREPROCESSING, preprocess, read_linear, write_finished
+from .images import PREPROCESSING, preprocess, read_finished, read_linear, write_finished
+from .superres import ITERATIONS, SCALES
 from .denoise import load_denoiser, predict_png, train_png
 from .evaluation import evaluate
 from .model import check_tile, load_model, predict_tiled
@@ -63,9 +64,40 @@ def _fuse(args) -> None:
     fuse_image(args.source, args.output, models, strengths, get_device(args.device), args.tile, args.halo)
 
 
-def _denoise(args) -> None:
-    if args.source.resolve() == args.output.resolve():
+def _migrate_v6(args) -> None:
+    from .v6.migration import migrate
+    migrate(args.source, args.output)
+
+
+def _sr_flags(parser, standalone=False):
+    parser.add_argument("--scale" if standalone else "--upscale", dest="upscale", type=float,
+                        choices=SCALES, default=2 if standalone else 1)
+    parser.add_argument("--quality", choices=ITERATIONS, default="pro", help="AstroSR preset (default pro)")
+
+
+def _check_images(args, *, png):
+    if args.source.resolve() == args.output.resolve() or (
+            args.output.exists() and args.source.samefile(args.output)):
         raise ValueError("choose an output different from the input image")
+    if png:
+        if args.source.suffix.lower() != ".png" or args.output.suffix.lower() != ".png":
+            raise ValueError("expected RGB PNG input and PNG output")
+        with args.source.open("rb") as f:
+            header = f.read(26)
+        if (not header.startswith(b"\x89PNG\r\n\x1a\n") or len(header) != 26
+                or header[24] not in (8, 16) or header[25] != 2):
+            raise ValueError("expected an 8/16-bit RGB PNG")
+
+
+def _superres(args) -> None:
+    from .superres.engine import write_upscaled
+    _check_images(args, png=True)
+    device = get_device(args.device)
+    write_upscaled(args.output, read_finished(args.source), args.upscale, args.quality, device)
+
+
+def _denoise(args) -> None:
+    _check_images(args, png=args.task == "v6" or args.upscale != 1)
     device = get_device(args.device)
     print(f"Denoising on {device}", file=sys.stderr)
     model = load_denoiser(args.checkpoint, device, task=args.task)
@@ -75,7 +107,12 @@ def _denoise(args) -> None:
         strengths = tuple(default if getattr(args, key) is None else getattr(args, key)
                           for key, default in zip(KNOBS, defaults))
     result = predict_png(model, args.source, device, args.tile, args.halo, strengths=strengths)
-    write_finished(args.output, result)
+    if args.upscale == 1:
+        write_finished(args.output, result)
+    else:
+        from .superres.engine import write_upscaled
+        del model
+        write_upscaled(args.output, result, args.upscale, args.quality, device)
 
 
 def _infer(args) -> None:
@@ -170,10 +207,23 @@ def main() -> None:
     _tile_flags(fuse)
     fuse.set_defaults(run_command=_fuse)
 
+    migration = cmds.add_parser("migrate-v6", help="convert a V4 RGB checkpoint to V6 inference weights")
+    migration.add_argument("--source", type=Path, required=True)
+    migration.add_argument("--output", type=Path, required=True)
+    migration.set_defaults(run_command=_migrate_v6)
+
+    sr = cmds.add_parser("superres", help="offline single-image RGB PNG upscaling without model weights")
+    sr.add_argument("--source", type=Path, required=True)
+    sr.add_argument("--output", type=Path, required=True)
+    sr.add_argument("--device", default="auto")
+    _sr_flags(sr, standalone=True)
+    sr.set_defaults(run_command=_superres)
+
     denoise = cmds.add_parser("denoise", help="restore a stretched RGB image with a train-png checkpoint")
     denoise.add_argument("--source", type=Path, required=True)
     denoise.add_argument("--checkpoint", type=Path, required=True)
-    denoise.add_argument("--task", choices=("full", "joint", "v5"), default="full")
+    denoise.add_argument("--task", choices=("full", "joint", "v5", "v6"), default="full")
+    _sr_flags(denoise)
     denoise.add_argument("--preset", choices=PRESETS, help="V5 adjustment preset (default natural)")
     for knob in KNOBS:
         denoise.add_argument("--" + knob, type=float, help=f"V5 {knob} strength in [0, 1]")
@@ -186,7 +236,7 @@ def main() -> None:
     evaluate_png = cmds.add_parser("evaluate-png", help="compare full test fields with the light baseline")
     evaluate_png.add_argument("--pairs", type=Path, required=True, nargs="+")
     evaluate_png.add_argument("--checkpoint", type=Path, required=True)
-    evaluate_png.add_argument("--task", choices=("full", "joint", "v5"), default="joint")
+    evaluate_png.add_argument("--task", choices=("full", "joint", "v5", "v6"), default="joint")
     evaluate_png.add_argument("--output", type=Path, required=True)
     evaluate_png.add_argument("--device", default="auto")
     _tile_flags(evaluate_png)

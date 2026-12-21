@@ -23,7 +23,7 @@ onnx = ["onnx>=1.16,<2", "onnxruntime>=1.18,<2"]
 sirlimax = "sirlimax.cli:main"
 
 [tool.setuptools]
-packages = ["sirlimax", "sirlimax.v5"]
+packages = ["sirlimax", "sirlimax.v5", "sirlimax.v6", "sirlimax.superres"]
 
 [tool.setuptools.package-data]
 sirlimax = ["static/*.html", "static/*.css", "static/*.js"]

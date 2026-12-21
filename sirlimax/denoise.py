@@ -24,6 +24,7 @@ from .wavelet import band_errors
 from .v5 import ARCHITECTURE as V5
 from .v5.model import AstroFusion
 from .v5.losses import objective, strengths_for
+from .v6.migration import load_v6
 from .training import _save_checkpoint, get_device
 
 
@@ -63,6 +64,8 @@ def _restorer(width, architecture):
 
 def load_denoiser(path: Path, device: torch.device, task: str = "full") -> torch.nn.Module:
     """Return the raw RGB predictor. Expert residuals still need their fusion mask."""
+    if task == "v6":
+        return load_v6(path).to(device).eval()
     state = _checkpoint(path, task)
     model = _restorer(state["width"], state["architecture"])
     model.png_settings = state.get("settings")

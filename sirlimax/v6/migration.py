@@ -1,0 +1,58 @@
+"""Strict V4 import and native V6 inference checkpoints."""
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+import torch
+
+from ..joint import JOINT
+from ..masks import MASK_VERSION
+from ..model import PNG_PREPROCESSING
+from . import ARCHITECTURE
+from .model import AstroBeauty
+
+
+def load_v6(path: Path, *, v4_only: bool = False) -> AstroBeauty:
+    state = torch.load(path, map_location="cpu", weights_only=True)
+    if not isinstance(state, dict):
+        raise ValueError("expected a PNG checkpoint dictionary")
+    signature = state.get("task"), state.get("architecture")
+    if signature != ("joint", JOINT) and (v4_only or signature != ("v6", ARCHITECTURE)):
+        expected = "joint V4" if v4_only else "joint V4 or AstroBeauty V6"
+        raise ValueError(f"checkpoint task and architecture must match {expected}")
+    if state.get("preprocessing") != PNG_PREPROCESSING or state.get("mask_version") != MASK_VERSION:
+        raise ValueError("checkpoint preprocessing or mask version does not match this runtime")
+    settings = state.get("settings")
+    if not isinstance(settings, dict) or settings.get("band_mode") != "RGB":
+        raise ValueError("AstroBeauty V6 requires an RGB checkpoint")
+    width = state.get("width")
+    if type(width) is not int or width < 1 or settings.get("width", width) != width:
+        raise ValueError("invalid or inconsistent checkpoint width")
+    weights = state.get("weights")
+    if not isinstance(weights, dict):
+        raise ValueError("expected checkpoint weights")
+
+    # Bind the saved tensors directly, without initializing a second set of weights.
+    with torch.device("meta"):
+        model = AstroBeauty(width)
+    try:
+        model.load_state_dict(weights, strict=True, assign=True)
+    except RuntimeError as exc:
+        raise ValueError(f"incompatible AstroBeauty weights: {exc}") from exc
+    model.png_settings = settings
+    model.band_mode = settings["band_mode"]
+    return model.float()
+
+
+def migrate(source: Path, output: Path) -> None:
+    """Save inference weights and split metadata, not the V4 optimizer or ranking."""
+    if output.exists() and output.samefile(source):
+        raise ValueError("V6 output cannot overwrite the source checkpoint")
+    model = load_v6(source, v4_only=True)
+    checkpoint = dict(task="v6", architecture=ARCHITECTURE, width=model.width,
+                      preprocessing=PNG_PREPROCESSING, mask_version=MASK_VERSION,
+                      settings=model.png_settings, weights=model.state_dict())
+    output.parent.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=output.parent) as tmp:
+        staged = Path(tmp) / "v6.pt"
+        torch.save(checkpoint, staged)
+        staged.replace(output)

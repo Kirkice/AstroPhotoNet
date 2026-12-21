@@ -34,6 +34,17 @@ python -m sirlimax denoise --task joint --checkpoint models/joint-asinh-v4-191.p
 
 检查点保留 AdamW 状态、训练历史和原实验的绝对数据路径。推理不依赖这些路径；`train-png --resume` 会校验路径和训练配置。效果与限制见 [V4 与 V3 的实测对比](#v4-与-v3-的实测对比)。
 
+## V6 兼容推理与 AstroSR 离线放大
+
+`v6` 目前继承 V4 的画质，不是重新训练的模型。可直接使用 V4 权重。AstroSR 也能单独放大 8/16 位 RGB PNG，无需检查点，输出 16 位 PNG。
+
+```bash
+python -m sirlimax superres --source light.png --scale 2 --quality pro --output output/sr.png
+python -m sirlimax denoise --task v6 --checkpoint models/joint-asinh-v4-191.pt --source light.png --upscale 2 --output output/v6-2x.png
+```
+
+`joint`、`v5` 同样支持 `--upscale`；不指定时保留原尺寸。[实现计划、迁移命令与质量预设](v6_plan.md)。
+
 ## AstroFusion V5（实验性，需自行训练）
 
 首次训练的实拍结果、星点保真指标和后续验证计划见 [V4 与 V5 画质复盘](v5_analysis.md)。
