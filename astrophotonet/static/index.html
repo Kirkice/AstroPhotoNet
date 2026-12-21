@@ -318,6 +318,8 @@
           <fieldset>
             <legend>星云渐变保护</legend>
             <label>小波增益保护<input name="wavelet_guard" type="number" min="0" max="1" step="any" required /></label>
+            <label>原始坡度保留比例<input name="slope_preserve" type="number" min="0" max="1" step="any" required /></label>
+            <label>弱星云结构权重<input name="nebula_weight" type="number" min="0" step="any" required /></label>
             <label>限制前越界权重<input name="clipping_weight" type="number" min="0" step="any" required /></label>
             <label>星云渐变连续性权重<input name="continuity_weight" type="number" min="0" step="any" required /></label>
             <label>渐变最大尺度 (px)<input name="continuity_max_scale" type="number" min="0" max="128" required /></label>

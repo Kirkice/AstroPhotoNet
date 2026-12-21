@@ -10,4 +10,5 @@ runs/
 *.pt
 !/models/m15-soft-tone-v2.pt
 !/models/joint-asinh-v4-191.pt
+!/models/v6-nebula-55-epoch8.pt
 *.onnx

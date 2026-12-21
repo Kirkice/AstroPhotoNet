@@ -33,7 +33,7 @@ class AestheticLossTests(unittest.TestCase):
         for name, values in result.items():
             self.assertEqual(values.shape, (3,), name)
             self.assertTrue(torch.isfinite(values).all(), name)
-            if name in ('psf', 'faint', 'ring', 'sky_bias', 'continuity', 'clipping'):
+            if name in ('psf', 'faint', 'ring', 'sky_bias', 'continuity', 'clipping', 'nebula'):
                 # A broad color mask without measured PSF centers is not photometry.
                 self.assertEqual(values.tolist(), [0., 0., 0.])
             elif name not in ('loss', 'tone', 'low_freq'):
@@ -48,6 +48,26 @@ class AestheticLossTests(unittest.TestCase):
         # A coarse RGB correction cannot choose individual pixels in a block.
         grad = pred.grad[2, :, :16, :16]
         torch.testing.assert_close(grad, grad[:, :1, :1].expand_as(grad))
+
+    def test_nebula_recovers_dim_ridges_and_dust_without_copying_stars(self):
+        self.args.nebula_weight = .5
+        self.source[:, 4] = 1
+        self.source[:, 5] = 0
+        self.target[..., 9:13] += .02
+        self.target[..., 19:23] -= .02
+        flat = torch.full_like(self.target, .25, requires_grad=True)
+        loss = self.evaluate(flat, self.reference)['nebula']
+        self.assertGreater(loss[0], 0)
+        torch.testing.assert_close(loss[1], loss[0] / 2)
+        self.assertEqual(loss[2], 0)
+        loss.sum().backward()
+        self.assertLess(flat.grad[0, :, :, 9:13].mean(), 0)
+        self.assertGreater(flat.grad[0, :, :, 19:23].mean(), 0)
+        self.assertTrue(torch.isfinite(flat.grad).all())
+        self.assertFalse(self.evaluate(self.target, self.reference)['nebula'].any())
+        self.source[0, 14, :, 8::16] = 1
+        self.confidence[1, :, :, 9:23] = 0
+        self.assertFalse(self.evaluate(flat, self.reference)['nebula'].any())
 
     def test_proposal_penalty_has_gradient_before_saturation_and_ignores_tier_c(self):
         self.args.clipping_weight = .25

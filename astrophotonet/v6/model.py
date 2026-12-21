@@ -26,6 +26,7 @@ class AstroPhotoNet(JointRestorer):
         self.spatial = SpatialFiLM(width)
         self.legacy_details = False
         self.wavelet_guard = 0.
+        self.slope_preserve = 0.
 
     def backbone(self):
         for name, module in self.named_children():
@@ -80,7 +81,7 @@ class AstroPhotoNet(JointRestorer):
         if knobs.denoise != 1:
             detail = detail * knobs.denoise
         if self.wavelet_guard:
-            detail = guard_wavelet(x, detail, self.wavelet_guard)
+            detail = guard_wavelet(x, detail, self.wavelet_guard, self.slope_preserve)
         contrast = heads[:, 1:5] * knobs.contrast if 'contrast' not in self.disabled else torch.zeros_like(heads[:, 1:5])
         if 'stars' not in self.disabled and (knobs.shrink or knobs.star_color):
             stars = star_delta(x, heads[:, 5:], knobs.shrink, knobs.star_color, knobs.protect)

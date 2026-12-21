@@ -39,7 +39,8 @@ _GRADES = ("grade_b", "grade_c", "exclude")
 V6_DEFAULTS = dict(scheduler="cosine", warmup_epochs=2, min_lr=1e-6, ema_decay=0.995,
                    grad_clip=1.0, grad_interval=50, psf_weight=0.05, faint_weight=0.1,
                    faint_floor=0.75, sky_bias_weight=0.0, ring_weight=0.0, continuity_weight=0.0,
-                   wavelet_guard=0.0, clipping_weight=0.0, continuity_max_scale=0, balance_ratio=0.0)
+                   wavelet_guard=0.0, clipping_weight=0.0, continuity_max_scale=0, balance_ratio=0.0,
+                   slope_preserve=0.0, nebula_weight=0.0)
 _V6_KEYS = {*_GRADES, "disable", *V6_DEFAULTS}
 
 
@@ -178,15 +179,15 @@ def validate_v6_options(options: dict) -> None:
             raise ValueError(f"invalid v6 {key}")
     for key in ("min_lr", "grad_clip", "psf_weight", "faint_weight", "ema_decay", "faint_floor",
                 "sky_bias_weight", "ring_weight", "continuity_weight", "wavelet_guard", "clipping_weight",
-                "balance_ratio"):
+                "balance_ratio", "slope_preserve", "nebula_weight"):
         value = options[key]
         if type(value) not in (float, int) or not isfinite(value) or value < 0:
             raise ValueError(f"v6 {key} must be finite and nonnegative")
     scale = options["continuity_max_scale"]
     if type(scale) is not int or scale not in (0, 2, 4, 8, 16, 32, 64, 128):
         raise ValueError("continuity_max_scale must be 0 (legacy) or a power of two from 2 to 128")
-    if options["wavelet_guard"] > 1 or options["balance_ratio"] > 1:
-        raise ValueError("wavelet_guard and balance_ratio must be in [0,1]")
+    if max(options["wavelet_guard"], options["balance_ratio"], options["slope_preserve"]) > 1:
+        raise ValueError("wavelet_guard, balance_ratio and slope_preserve must be in [0,1]")
     if options["balance_ratio"] and not all(options[k] for k in ("grad_interval", "low_freq_weight", "continuity_weight")):
         raise ValueError("balance_ratio requires positive grad_interval, low_freq_weight and continuity_weight")
     if options["scheduler"] == "cosine" and options["min_lr"] > options["lr"]:

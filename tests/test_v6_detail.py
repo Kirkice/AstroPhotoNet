@@ -37,6 +37,20 @@ class DetailTests(unittest.TestCase):
         result.sum().backward()
         self.assertTrue(torch.isfinite(detail.grad).all())
 
+    def test_guard_does_not_diffuse_existing_structure_next_to_new_step(self):
+        source = torch.zeros(1, 19, 32, 32)
+        source[:, :3, :, 14:] = .04
+        source[:, 4, :16] = .5
+        detail = torch.zeros_like(source[:, :1])
+        detail[..., 16:] = .08
+        legacy = guard_wavelet(source, detail, .8)
+        self.assertGreater(legacy[..., 13].mean(), 0)
+        result = guard_wavelet(source, detail, .8, 1.)
+        torch.testing.assert_close(result[..., :16, :15], detail[..., :16, :15])
+        torch.testing.assert_close(result[..., 16:, :], legacy[..., 16:, :])
+        self.assertLess(result[..., 16].mean(), .08)
+        torch.testing.assert_close(result.sum(), detail.sum())
+
     def test_zero_heads_exact_identity_and_all_gains_trainable(self):
         x = _star()
         x[:, :3] += torch.linspace(0, 0.1, x.size(3))

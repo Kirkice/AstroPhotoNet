@@ -248,7 +248,7 @@ class Dashboard:
         data['options'].setdefault('task', 'full')
         if data['options']['task'] == 'v6':
             for key in ('sky_bias_weight', 'ring_weight', 'continuity_weight', 'wavelet_guard',
-                        'clipping_weight', 'continuity_max_scale', 'balance_ratio'):
+                        'clipping_weight', 'continuity_max_scale', 'balance_ratio', 'slope_preserve', 'nebula_weight'):
                 data['options'].setdefault(key, V6_DEFAULTS[key])
         for key in ('low_freq_weight', 'wavelet_weight', 'tone_weight'):
             data['options'].setdefault(key, _PNG_OPTIONS[key][0])

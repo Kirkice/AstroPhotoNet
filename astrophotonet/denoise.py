@@ -529,7 +529,7 @@ def train_png(args) -> None:
         settings.update({k: getattr(args, k) for k in V6_DEFAULTS if k != "grad_interval" or args.balance_ratio})
         if previous:
             for key in ("sky_bias_weight", "ring_weight", "continuity_weight", "wavelet_guard",
-                        "clipping_weight", "continuity_max_scale", "balance_ratio"):
+                        "clipping_weight", "continuity_max_scale", "balance_ratio", "slope_preserve", "nebula_weight"):
                 previous["settings"].setdefault(key, V6_DEFAULTS[key])
         if previous and previous["architecture"] == V6_LEGACY:
             for key in V6_DEFAULTS:
@@ -562,6 +562,7 @@ def train_png(args) -> None:
             settings["ancestor_train"], settings["ancestor_val"] = _ancestry(model.png_settings, val_fields)
         model.disabled = frozenset(args.disable)
         model.wavelet_guard = args.wavelet_guard
+        model.slope_preserve = args.slope_preserve
     else:
         model = _restorer(width, architecture)
     if args.task == "v5":

@@ -101,7 +101,8 @@ class OptimizationTests(unittest.TestCase):
         config = Path(__file__).resolve().parents[1] / 'configs/v6_p0.toml'
         args = resolve('--config', config, '--ema-decay', 0, '--grad-interval', 1)
         for key, value in [('grad-interval', 0), ('balance-ratio', 1.1), ('wavelet-guard', 2),
-                           ('continuity-max-scale', 48), ('clipping-weight', -1)]:
+                           ('continuity-max-scale', 48), ('clipping-weight', -1),
+                           ('slope-preserve', 1.1), ('nebula-weight', -1)]:
             with self.subTest(key=key), self.assertRaises(ValueError):
                 resolve('--config', config, '--' + key, value)
         model = torch.nn.Linear(1, 1, bias=False)
@@ -152,7 +153,7 @@ class OptimizationTests(unittest.TestCase):
                      '--epochs', 1, '--device', 'cpu', '--patch', 32, '--val-patches', 1, '--width', 4)
             if stage == 'decoder2':
                 flags += ('--balance-ratio', .2, '--continuity-max-scale', 128, '--clipping-weight', .25,
-                          '--wavelet-guard', .8, '--grad-interval', 1)
+                          '--wavelet-guard', .8, '--grad-interval', 1, '--slope-preserve', 1, '--nebula-weight', .5)
             train_png(resolve(*flags, '--init-from', initial))
             train_png(resolve(*flags, '--resume', run / 'last.pt'))
             saved = torch.load(run / 'last.pt', weights_only=True)
@@ -161,6 +162,7 @@ class OptimizationTests(unittest.TestCase):
             first, last = saved['history']
             if stage == 'decoder2':
                 self.assertEqual(load_v6(run / 'best_ema.pt').wavelet_guard, .8)
+                self.assertEqual(load_v6(run / 'best_ema.pt').slope_preserve, 1.)
                 self.assertEqual(saved['continuity_scale'], last['continuity_scale'])
                 self.assertTrue(np.isfinite(last['train_optimized_loss']))
             self.assertEqual(first['initial_validation'], last['initial_validation'])

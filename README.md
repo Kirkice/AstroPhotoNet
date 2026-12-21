@@ -96,11 +96,17 @@ astrophotonet denoise --task joint --checkpoint models/joint-asinh-v4-191.pt --s
 | 路线 | 输入与命令 | 权重状态 | 适用场景 |
 |---|---|---|---|
 | **V4 · Joint** | 已拉伸 RGB · `denoise --task joint` | [第 191 轮](models/joint-asinh-v4-191.pt) | 首次出图、固定基线、原尺寸对照 |
-| **V6.5 · AstroPhotoNet** | 已拉伸 RGB · `denoise --task v6` | 可从 V4 初始化；微调权重需自行训练 | 场景调制、星点保护、渐变实验与分阶段诊断 |
+| **V6.5 · AstroPhotoNet** | 已拉伸 RGB · `denoise --task v6` | [55 组微调 · 第 8 轮](models/v6-nebula-55-epoch8.pt) | 星云分区保护、暗星恢复与渐变诊断 |
 | V5 · AstroFusion | 已拉伸 RGB · `denoise --task v5` | 需自行训练 | 分离研究图像恢复与风格调整 |
 | **M15 · FITS** | 线性叠加 FITS · `infer` | [第 32 轮](models/m15-soft-tone-v2.pt) | 线性输入流程与 ONNX 部署验证 |
 
 V6.5 可以直接加载 V4 权重，新增分支以零修正启动。**加载成功不代表这些分支已经学会增强**。迁移不改变输入类型，FITS 与 RGB PNG 权重不能互换。旧版 V6、V6.4 和更名前的 V6.5 检查点仍可读取。
+
+直接使用分区保护模型（10 轮微调中验证损失最低的普通权重）：
+
+```bash
+astrophotonet denoise --task v6 --checkpoint models/v6-nebula-55-epoch8.pt --source light.png --output output/v6.png
+```
 
 ## 实测结果
 
@@ -195,6 +201,8 @@ astrophotonet web --config configs/v6_adapter.toml --port 8877
 | [Decoder](configs/v6_decoder.toml) | 仅末级解码器 | `1e-6` | `runs/v6-decoder/` |
 | [Decoder2](configs/v6_decoder2.toml) | 末两级解码器 | `3e-6` | `runs/v6-decoder2/` |
 | [P0](configs/v6_p0.toml) | 末两级解码器，启用渐变保护与梯度平衡 | `3e-6` | `runs/v6-p0/` |
+
+P0 的 `nebula_weight` 监督无星区域内 5 与 17 像素窗口的亮度差，保留微弱亮纹和暗尘带。`slope_preserve = 1` 在高置信度星云和星点附近只抑制局部新增的对比度，背景沿用原降噪策略。旧权重沿用原有渲染；改变损失后请用 `--init-from` 开启新实验，不要直接续训或跨配置比较总损失。
 
 先训练 Adapter。后三个配置是**独立的对照实验**，都从 Adapter 的 `best_ema.pt` 初始化，不需要逐个串行训练。以 P0 为例：
 

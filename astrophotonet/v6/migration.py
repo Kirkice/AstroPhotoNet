@@ -52,6 +52,9 @@ def load_v6(path: Path, *, v4_only: bool = False) -> AstroPhotoNet:
     model.legacy_details = signature[1] == LEGACY
     model.disabled = frozenset(settings.get("disable", ()))
     model.wavelet_guard = settings.get("wavelet_guard", 0.)
+    model.slope_preserve = settings.get("slope_preserve", 0.)
+    if not 0 <= model.slope_preserve <= 1:
+        raise ValueError("invalid checkpoint slope_preserve")
     if not 0 <= model.wavelet_guard <= 1:
         raise ValueError("invalid checkpoint wavelet_guard")
     model.band_mode = settings["band_mode"]

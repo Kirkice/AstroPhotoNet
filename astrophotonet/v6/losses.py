@@ -8,6 +8,7 @@ from torch.nn import functional as F
 from ..images import LUMA
 from ..joint import proposal_penalty
 from ..psf import aperture_signals, psf_geometry
+from ..v5.isp import _mean, _stars
 from ..wavelet import decompose
 from .color import rgb_to_oklab
 from .detail import _faint
@@ -71,7 +72,26 @@ def loss_weights(args):
                 sky_gradient=0.4, chroma_noise=0.25, star=args.star_weight,
                 psf=getattr(args, 'psf_weight', 0.05), faint=getattr(args, 'faint_weight', 0.1),
                 sky_bias=getattr(args, 'sky_bias_weight', 0.), ring=getattr(args, 'ring_weight', 0.),
+                nebula=getattr(args, 'nebula_weight', 0.),
                 continuity=getattr(args, 'continuity_weight', 0.), clipping=getattr(args, 'clipping_weight', 0.))
+
+
+def _nebula_structure(source, error, target, confidence):
+    # Match the signed 5–17 px band measured by Diagnostics. Use the same
+    # trusted pixels for each local mean, including at the edge of a B mask.
+    planes = torch.cat((error, target * confidence, confidence), 1)
+
+    def band_mean(radius):
+        residual, guide, mass = _mean(planes, radius).split(1, dim=1)
+        denom = mass.clamp_min(1e-8)
+        return residual / denom, guide / denom
+
+    fine, local = band_mean(2)
+    broad, surround = band_mean(8)
+    amplitude = (local - surround).abs()
+    clear = F.max_pool2d(_stars(source), 17, 1, 8) < .1
+    weak = clear & (source[:, 4:5] >= .3) & (amplitude >= .001) & (amplitude < .05)
+    return _region((fine - broad).abs(), confidence * weak)
 
 
 def _continuity(delta, target, trust, max_scale):
@@ -211,7 +231,9 @@ def objective(source, target, prediction, confidence, mapped, reference, args, *
     base = source[:, :3] if baseline is None else baseline
     psf, faint = _stellar(y, base, source[:, 14:15], confidence, agreement, weights,
                           getattr(args, 'faint_floor', 0.75))
-    sky_bias = ring = continuity = clipping = torch.zeros_like(agreement)
+    sky_bias = ring = continuity = clipping = structure = torch.zeros_like(agreement)
+    if weights['nebula']:
+        structure = _nebula_structure(source, error, ref_y, confidence) * agreement
     if weights['clipping']:
         if proposal is None:
             raise ValueError('clipping_weight requires a pre-limit RGB proposal')
@@ -227,6 +249,6 @@ def objective(source, target, prediction, confidence, mapped, reference, args, *
     terms = dict(charbonnier=charbonnier, ms_ssim=ms_ssim, chroma=chroma, tone=tone,
                  low_freq=low_freq, wavelet=wavelet, contrast=contrast, sky_gradient=sky_gradient,
                  chroma_noise=chroma_noise, star=star, psf=psf, faint=faint, sky_bias=sky_bias, ring=ring,
-                 continuity=continuity, clipping=clipping)
+                 nebula=structure, continuity=continuity, clipping=clipping)
     terms['loss'] = sum(weight * terms[name] for name, weight in weights.items() if weight)
     return terms

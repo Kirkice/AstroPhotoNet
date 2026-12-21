@@ -94,11 +94,17 @@ Compare `light.png`, the output and `truth.png` side by side. The reference is a
 | Model | Input and command | Availability | Intended use |
 |---|---|---|---|
 | **V4 · Joint** | Stretched RGB · `denoise --task joint` | [Epoch 191](models/joint-asinh-v4-191.pt) | First inference, fixed baseline, full-frame comparisons |
-| **V6.5 · AstroPhotoNet** | Stretched RGB · `denoise --task v6` | Initialize from V4; train the new branches locally | Scene conditioning, star protection and gradient diagnostics |
+| **V6.5 · AstroPhotoNet** | Stretched RGB · `denoise --task v6` | [55 pairs · epoch 8](models/v6-nebula-55-epoch8.pt) | Regional nebula protection, faint stars and gradient diagnostics |
 | V5 · AstroFusion | Stretched RGB · `denoise --task v5` | Train locally | Experiments separating restoration from style |
 | **M15 · FITS** | Linear FITS stack · `infer` | [Epoch 32](models/m15-soft-tone-v2.pt) | Linear workflow and ONNX integration |
 
 V6.5 can load V4 weights directly. New branches start with zero correction: **migration alone does not train them**. RGB PNG and FITS checkpoints are not interchangeable. The loader also recognizes V6, V6.4 and pre-rename V6.5 checkpoints.
+
+Run the regional model directly (lowest non-EMA validation loss over 10 fine-tuning epochs):
+
+```bash
+astrophotonet denoise --task v6 --checkpoint models/v6-nebula-55-epoch8.pt --source light.png --output output/v6.png
+```
 
 ## Results
 
@@ -193,6 +199,8 @@ See the [default RGB split](configs/rgb.toml). V6 supports reference quality gra
 | [Decoder](configs/v6_decoder.toml) | Final decoder level | `1e-6` | `runs/v6-decoder/` |
 | [Decoder2](configs/v6_decoder2.toml) | Final two decoder levels | `3e-6` | `runs/v6-decoder2/` |
 | [P0](configs/v6_p0.toml) | Final two levels with gradient protection and loss balancing | `3e-6` | `runs/v6-p0/` |
+
+P0 uses `nebula_weight` to match signed differences between 5 and 17 pixel luminance averages away from stars, preserving faint ridges and dust lanes. With `slope_preserve = 1`, the wavelet guard suppresses only locally added contrast in high-confidence nebula and stellar regions while retaining sky denoising. Older checkpoints retain their original rendering. Start a new run with `--init-from` after changing loss weights; do not resume or compare total losses across objectives.
 
 Train the Adapter first. The other three configurations are **parallel experiments**, each initialized from the Adapter's `best_ema.pt`. They do not depend on one another. For example, to run P0:
 

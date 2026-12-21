@@ -13,12 +13,17 @@ def _footprint(x):
     return torch.maximum(stars, wings)
 
 
-def guard_wavelet(x, detail, strength):
+def guard_wavelet(x, detail, strength, preserve=0.):
     """Attenuate locally amplified steps, not ordinary noise suppression."""
     light = _luma(x[:, :3].float())
     changed = light + detail
     support = x[:, 15:16] * torch.maximum(x[:, 16:17], x[:, 18:19])
-    weak = (1 - _footprint(x)) * (1 - support)
+    footprint = _footprint(x)
+    weak = (1 - footprint) * (1 - support)
+    if preserve:
+        # Fade in across the subject boundary. Raw sky slopes are mostly noise.
+        subject = ((x[:, 4:5] - .1) / .3).clamp(0, 1)
+        protection = preserve * torch.maximum(subject, footprint)
     # Estimate amplification over a neighbourhood: per-pixel gain changes can
     # themselves cause steps. Diffuse only where wavelets introduced contrast.
     guarded = detail
@@ -32,6 +37,11 @@ def guard_wavelet(x, detail, strength):
         gain = (risk / (risk + .003)) * (power / (power + .015 ** 2))
         # Opposite endpoint changes conserve flux. Each pixel has at most
         # four neighbours; the centre weight stays nonnegative.
+        # At full preservation only diffuse excess contrast on this particular
+        # edge. A nearby jump must not cause diffusion of the source texture.
+        if preserve:
+            amount = protection.unfold(axis, 2, 1).amax(-1)
+            slope = torch.lerp(slope, slope.sign() * added, amount)
         transfer = (.25 * strength) * weak.unfold(axis, 2, 1).amin(-1) * gain * slope
         guarded = guarded + (F.pad(transfer, after) - F.pad(transfer, before))
     return guarded
