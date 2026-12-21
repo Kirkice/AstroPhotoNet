@@ -359,7 +359,7 @@ function gallery() {
     tile.dataset.id = id;
     tile.onclick = btn.onclick;
     const thumb = img.cloneNode();
-    thumb.loading = 'eager';
+    thumb.loading = 'lazy';
     tile.append(thumb, el('span', id));
     tiles.push(tile);
     const body = el('div', null, 'cardbody'),
@@ -491,9 +491,9 @@ function update() {
     tile.setAttribute('aria-label', tile.title);
   }
   $('start').type = active ? 'button' : 'submit';
-  $('start').disabled = !!(waiting || (!active && problem));
+  $('start').disabled = !!(waiting || (!active && (problem || renderBusy())));
   $('start').classList.toggle('monitorLink', !!active);
-  $('start').textContent = active ? '运行中' : waiting ? '正在提交…' : '开始训练';
+  $('start').textContent = active ? '运行中' : waiting ? '正在提交…' : renderBusy() ? '影像处理中' : '开始训练';
   $('output').textContent = active ? '当前训练结束后可启动新实验' : '输出 · ' + form.elements.name.value;
   $('output').title = catalog.runs + '/' + form.elements.name.value;
 }
@@ -651,6 +651,8 @@ function reset() {
   error();
 }
 function showMonitor(show) {
+  $('studio').hidden = true;
+  $('renderTab').classList.remove('selected');
   $('setup').hidden = show;
   $('monitor').hidden = !show;
   $('start').hidden = show;
@@ -659,7 +661,7 @@ function showMonitor(show) {
   error();
   window.scrollTo(0, 0);
   chartKey = '';
-  if (!show) drawGraph();
+  if (!show) fitGraph();
   if (state) render();
   poll();
 }
@@ -746,7 +748,9 @@ function plot(id, rows, series) {
   const ctx = canvas.getContext('2d');
   ctx.scale(ratio, ratio);
   ctx.font = '12px system-ui';
-  ctx.fillStyle = '#94a2b7';
+  const palette = getComputedStyle(canvas);
+  const ink = token => palette.getPropertyValue('--' + token).trim();
+  ctx.fillStyle = ink('text-primary');
   const tip = canvas.nextElementSibling;
   tip.hidden = true;
   canvas.onpointermove = null;
@@ -778,7 +782,7 @@ function plot(id, rows, series) {
     const value = low + ((high - low) * i) / intervals,
       pos = y(value);
     ctx.fillText(format(value), 1, pos + 4);
-    ctx.strokeStyle = '#383a40';
+    ctx.strokeStyle = ink('border-subtle');
     ctx.beginPath();
     ctx.moveTo(72, pos);
     ctx.lineTo(width - 18, pos);
@@ -789,32 +793,25 @@ function plot(id, rows, series) {
     const n = ticks === 1 ? 0 : Math.round((i * (rows.length - 1)) / (ticks - 1));
     ctx.fillText(rows[n].epoch, x(n) - 4, height - 8);
   }
-  series.forEach(([key, title, color], i) => {
-    ctx.fillStyle = ctx.strokeStyle = color;
+  series.forEach(([key, title, token], i) => {
+    ctx.fillStyle = ctx.strokeStyle = ink(token);
     const left = (i * width) / series.length;
-    ctx.fillRect(2 + left, 21, 13, 3);
+    ctx.setLineDash([[], [7, 3], [2, 3]][i]);
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(2 + left, 22);
+    ctx.lineTo(17 + left, 22);
+    ctx.stroke();
     ctx.fillText(title, 21 + left, 27);
     ctx.lineWidth = 2;
     ctx.lineJoin = 'round';
     const curve = new Path2D();
-    let first = -1, last = -1;
+    let last = -1;
     rows.forEach((r, j) => {
       if (!Number.isFinite(r[key])) return;
-      if (first === -1) first = j;
       last = j;
       curve.lineTo(x(j), y(r[key]));
     });
-    if (key !== 'baseline_val_mae') {
-      const fill = ctx.createLinearGradient(0, 54, 0, height - 30);
-      fill.addColorStop(0, color + '30');
-      fill.addColorStop(1, color + '00');
-      const area = new Path2D(curve);
-      area.lineTo(x(last), height - 30);
-      area.lineTo(x(first), height - 30);
-      ctx.fillStyle = fill;
-      ctx.fill(area);
-    }
-    ctx.fillStyle = color;
     ctx.stroke(curve);
     ctx.beginPath();
     ctx.arc(x(last), y(rows[last][key]), 4 - i, 0, Math.PI * 2);
@@ -840,26 +837,26 @@ function plot(id, rows, series) {
   };
 }
 const lossSeries = [
-  ['train_loss', '训练损失', '#ffae77'],
-  ['val_loss', '验证损失', '#63d9bc'],
+  ['train_loss', '训练损失', 'status-warning'],
+  ['val_loss', '验证损失', 'status-success'],
 ];
 function gradientChart() {
   const term = $('gradientTerm').value;
-  if (term) plot('gradient', state.records, [[term, term.slice('train_grad_'.length), '#ffae77']]);
+  if (term) plot('gradient', state.records, [[term, term.slice('train_grad_'.length), 'status-warning']]);
 }
 $('gradientTerm').onchange = gradientChart;
 function charts() {
-  if (!state) return;
+  if (!state || !$('studio').hidden) return;
   if ($('monitor').hidden) {
     plot('trace', state.records || [], lossSeries);
     return;
   }
   if (!state.job) return;
-  plot('loss', state.records, [...lossSeries, ['ema_val_loss', 'EMA 验证', '#bb9aff']]);
+  plot('loss', state.records, [...lossSeries, ['ema_val_loss', 'EMA 验证', 'text-strong']]);
   plot('mae', state.records, [
-    ['baseline_val_mae', '原图基准', '#929bb0'],
-    ['val_mae', '模型预测', '#ffae77'],
-    ['ema_val_mae', 'EMA 预测', '#bb9aff'],
+    ['baseline_val_mae', '原图基准', 'text-primary'],
+    ['val_mae', '模型预测', 'status-warning'],
+    ['ema_val_mae', 'EMA 预测', 'text-strong'],
   ]);
   $('v6Charts').hidden = state.job.options.task !== 'v6';
   if ($('v6Charts').hidden) return;
@@ -870,7 +867,7 @@ function charts() {
     }
   }
   $('gradientPanel').hidden = !terms.size;
-  plot('learningRate', state.records, [['lr', '学习率', '#83c6ff']]);
+  plot('learningRate', state.records, [['lr', '学习率', 'text-strong']]);
   if (terms.size) {
     const select = $('gradientTerm'), previous = select.value;
     select.replaceChildren(...Array.from(terms, (key) => new Option(key.slice('train_grad_'.length), key)));
@@ -888,6 +885,7 @@ function frames() {
     name = state.job.name;
   if (previewKey === name + ':' + epoch) return;
   previewKey = name + ':' + epoch;
+  $('inspectEpoch').disabled = !epoch;
   if (!epoch) {
     $('frames').replaceChildren(el('p', '等待首轮验证…'));
     return;
@@ -898,6 +896,8 @@ function render() {
   const { job, records, logs, active, names } = state;
   $('live').classList.toggle('active', !!active);
   update();
+  refreshActions();
+  if (!$('studio').hidden) return;
   $('goLive').classList.toggle('running', job?.status === 'running');
   $('runName').textContent = job ? `${phases[job.status]} · ${taskLabel(job.options)} · ${job.name}` : '暂无实验';
   if ($('monitor').hidden) {
@@ -907,7 +907,7 @@ function render() {
     const [, epoch, stage, step, steps] = progress?.split(' ') || [];
     $('brief').textContent =
       job?.status === 'running' && progress?.startsWith('progress ')
-        ? `第 ${epoch} 轮 · ${stage === 'train' ? '训练' : '验证'} ${step}/${steps}`
+        ? `第 ${epoch} 轮 · ${trainPhase[stage]} ${stage === 'save' ? '' : `${step}/${steps}`}`
         : last
           ? `已保存 ${last.epoch} 轮`
           : '';
@@ -938,7 +938,8 @@ function render() {
   }
   runs.value = job.name;
   $('stop').hidden = job.status !== 'running';
-  $('resume').hidden = !!active || !state.resume;
+  $('resume').hidden = !!active || !state.resume || renderBusy();
+  $('useWeights').hidden = !state.resume || !['v6','joint'].includes(job.options.task) || !!active || renderBusy();
   const latest = records.at(-1),
     current = latest?.epoch || 0,
     total = job.start_epoch + job.options.epochs;
@@ -946,18 +947,28 @@ function render() {
   const [, epoch, stage, step, steps, loss] = progress?.split(' ') || [];
   const running = job.status === 'running',
     inStep = running && progress?.startsWith('progress ') && Number(epoch) > current;
-  const phase = inStep ? (stage === 'train' ? '训练' : '验证') : running ? '准备中' : phases[job.status];
+  const baseline = running && epoch === '0' && stage === 'val';
+  const saved = running && !inStep && current > job.start_epoch;
+  const phase = baseline ? '基线验证' : inStep ? trainPhase[stage] : saved ? '本轮已保存' : running ? '准备中' : phases[job.status];
+  const stages = ['准备数据', '模型训练', '天区验证'];
+  const ema = job.options.task === 'v6' && job.options.ema_decay > 0;
+  if (ema) stages.push('EMA 验证');
+  stages.push('保存权重', '完成');
+  const index = { train: 1, val: 2, ema: 3, save: stages.length - 2 };
+  timeline($('trainSteps'), stages, job.status === 'done' ? stages.length : inStep ? index[stage] : saved ? index.save : running ? 0 : -1);
   const seconds = Math.floor((job.ended || Date.now() / 1000) - job.started);
   $('status').textContent =
     `${taskLabel(job.options)}  ·  ${phases[job.status]}  ·  ${job.device.toUpperCase()}  ·  ${new Date(job.started * 1000).toLocaleString()}${job.status === 'interrupted' ? '' : `  ·  本次 ${Math.floor(seconds / 60)} 分 ${seconds % 60} 秒`}`;
+  $('phase').dataset.state = job.status;
   $('phase').textContent = `${phase}  ·  第 ${inStep ? epoch : current} / ${total} 轮`;
-  $('step').textContent = inStep
+  $('step').textContent = inStep && stage === 'save' ? '正在写入检查点和预览' : inStep || baseline
     ? `步数 ${step} / ${steps}   ·   Loss ${loss}`
     : current
       ? `已保存 ${current} 轮`
       : '等待首轮数据';
-  $('progress').value = (current + (inStep ? (stage === 'train' ? step / steps : 1) : 0)) / total;
-  $('percent').textContent = `${($('progress').value * 100).toFixed(1)}%`;
+  const showingSteps = (inStep && stage !== 'save') || baseline;
+  $('progress').value = showingSteps ? step / steps : current / total;
+  $('percent').textContent = `${showingSteps ? '阶段' : '轮次'} ${($('progress').value * 100).toFixed(1)}%`;
   $('validation').textContent = Object.keys(job.roles).find((k) => job.roles[k] === 'val') || '';
   const best = records.reduce((b, r) => {
     if (latest?.val_tone != null && r.val_tone == null) return b;
@@ -1238,7 +1249,8 @@ function initGraph() {
     viewport.classList.remove('dragging');
   };
 }
-api('catalog')
+function initDashboard() {
+  api('catalog')
   .then((data) => {
     catalog = data;
     $('machine').textContent = '本机 · ' + catalog.device.toUpperCase();
@@ -1253,5 +1265,7 @@ api('catalog')
     reset();
     initGraph();
     poll();
+    return initStudio();
   })
   .catch((e) => error(e.message));
+}

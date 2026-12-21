@@ -296,7 +296,7 @@ def _joint_terms(proposal, target, diff, args, terms):
     terms["loss"] = terms["loss"] + args.low_freq_weight * (low_freq + transition) + clipping
 
 
-def _epoch(model, loader, device, args, epoch, optimizer=None, optimization=None):
+def _epoch(model, loader, device, args, epoch, optimizer=None, optimization=None, *, phase="train", offset=0, steps=None):
     training = optimizer is not None
     model.train(training)
     expert = args.task in EXPERTS
@@ -400,8 +400,7 @@ def _epoch(model, loader, device, args, epoch, optimizer=None, optimization=None
                 else:
                     totals += stats
                 if report and (step == len(loader) or time.monotonic() - last_update >= 1):
-                    phase = "train" if training else "val"
-                    print(f"progress {epoch} {phase} {step} {len(loader)} {loss.mean().item():.7g}",
+                    print(f"progress {epoch} {phase} {offset + step} {steps or len(loader)} {loss.mean().item():.7g}",
                           file=sys.stderr, flush=True)
                     last_update = time.monotonic()
     prefix = "train" if training else "val"
@@ -474,13 +473,16 @@ def _ema_checkpoint(checkpoint):
     return dict(weights=checkpoint["ema"], **{k: checkpoint[k] for k in fields})
 
 
-def _validate_fields(model, loaders, device, args, epoch):
+def _validate_fields(model, loaders, device, args, epoch, phase="val"):
     """Give each sky field one vote, regardless of frame size or repeat captures."""
     if len(loaders) == 1:
-        return _epoch(model, next(iter(loaders.values())), device, args, epoch)
+        return _epoch(model, next(iter(loaders.values())), device, args, epoch, phase=phase)
     totals, by_field, preview = {}, {}, None
+    steps = sum(map(len, loaders.values()))
+    offset = 0
     for field, loader in loaders.items():
-        scores, sample = _epoch(model, loader, device, args, epoch)
+        scores, sample = _epoch(model, loader, device, args, epoch, phase=phase, offset=offset, steps=steps)
+        offset += len(loader)
         if preview is None:
             preview = sample
         for key, value in scores.items():
@@ -677,8 +679,10 @@ def train_png(args) -> None:
             if decoder:
                 record["initial_validation"] = baseline
             if ema is not None:
-                averaged, _ = _validate_fields(ema, validation, device, args, epoch)
+                averaged, _ = _validate_fields(ema, validation, device, args, epoch, phase="ema")
                 record.update({"ema_" + k: v for k, v in averaged.items() if k.startswith("val_")})
+            if os.environ.get("ASTROPHOTONET_PROGRESS") == "1":
+                print(f"progress {epoch} save 0 1", file=sys.stderr, flush=True)
             msg = json.dumps(record, allow_nan=False)
             history.append(record)
             checkpoint = dict(architecture=architecture, preprocessing=PNG_PREPROCESSING, settings=settings,

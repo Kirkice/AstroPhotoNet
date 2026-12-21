@@ -7,6 +7,7 @@ import numpy as np
 import torch
 
 from ..images import LUMA, write_cv
+from ..tile_progress import tile_callback
 from . import ITERATIONS, SCALES
 from .analyzer import analyze
 from .directional import interpolate
@@ -93,12 +94,21 @@ def upscale_bgr16(rgb, scale, quality, device, *, tile=1024):
     result = np.empty((height, width, 3), np.uint16)
     previous = None
     columns = list(_spans(y.shape[1], step, overlap, halo, scale))
-    for yr, yc, yd in _spans(y.shape[0], step, overlap, halo, scale):
+    rows = _spans(y.shape[0], step, overlap, halo, scale)
+    progress = tile_callback.get()
+    if progress is not None:
+        rows = list(rows)
+        total = len(rows) * len(columns)
+        done = 0
+    for yr, yc, yd in rows:
         stripe = np.empty((yd.stop - yd.start, int(y.shape[1] * scale), 3), np.float32)
         for xr, xc, xd in columns:
             patch = _window(rgb, y, maps, (yr, xr), scale, iterations, device)
             _join(stripe[:, xd].swapaxes(0, 1), patch[yc, xc].swapaxes(0, 1), ramp if xd.start else None)
             del patch
+            if progress is not None:
+                done += 1
+                progress(done, total)
         if previous is not None:
             stripe[:blend] += (previous - stripe[:blend]) * (1 - ramp)
         last = yd.stop >= height

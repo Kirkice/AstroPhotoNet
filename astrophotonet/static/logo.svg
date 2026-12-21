@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96" role="img" aria-labelledby="title">
+  <title id="title">AstroPhotoNet</title>
+  <circle cx="48" cy="48" r="47" fill="#000"/>
+  <g fill="#fff">
+    <path d="M16 68 42 16Q44 12 48 12T54 16L67 43 56 49 48 31 32 63Z"/>
+    <path d="M61 62 71 55 82 76H68Z"/>
+    <path d="M8 74C36 67 65 52 83 34 72 55 41 74 18 80Q10 81 8 74Z"/>
+    <path d="M72 13C73.5 22 75 24 84 26 75 27.5 73.5 30 72 39 70.5 30 69 27.5 60 26 69 24 70.5 22 72 13Z"/>
+  </g>
+</svg>

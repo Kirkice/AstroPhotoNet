@@ -1,7 +1,11 @@
 import json
 import shutil
 import tempfile
+import threading
 import unittest
+from http.client import HTTPConnection
+from http.server import ThreadingHTTPServer
+from io import BytesIO
 from pathlib import Path
 from unittest.mock import patch
 from urllib.parse import parse_qsl, urlsplit
@@ -13,7 +17,7 @@ import torch
 from astrophotonet.joint import JOINT, JointRestorer
 from astrophotonet.masks import MASK_VERSION
 from astrophotonet.model import PNG_PREPROCESSING
-from astrophotonet.web import Dashboard
+from astrophotonet.web import Dashboard, Handler, UPLOAD_LIMIT
 
 
 class DashboardTests(unittest.TestCase):
@@ -241,6 +245,104 @@ class DashboardTests(unittest.TestCase):
         for key in ('disable', 'stage', 'accumulate', 'scheduler', 'warmup_epochs', 'min_lr', 'ema_decay',
                     'grad_clip', 'psf_weight', 'faint_weight', 'faint_floor'):
             self.assertEqual(settings[key], app.options[key], key)
+
+    def test_render_rejects_invalid_sources_models_and_parameters(self):
+        app = self.app
+        for raw, size in ((b'not a PNG', 9), (b'', UPLOAD_LIMIT + 1),
+                          ((app.root / 'C/L/light.png').read_bytes(), None)):
+            with self.assertRaises(ValueError):
+                app.upload(BytesIO(raw), size or len(raw))
+        for change in (dict(source='../B'), dict(source='upload-../B'), dict(model='../best.pt'),
+                       dict(scale=1), dict(scale=True), dict(quality='unknown'), dict(tile=128, halo=64),
+                       dict(device='unknown'), dict(controls={'contrast': 1.1}), dict(controls={'other': 1}),
+                       dict(preset='unknown')):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                app.render(dict(source='B', model='', scale=2) | change)
+        self.assertIsNone(app.renders.state())
+
+    def test_render_preview_bounds_and_upload_scope(self):
+        app = self.app
+        raw = cv2.imencode('.png', np.full((128, 3200, 3), 32768, np.uint16))[1].tobytes()
+        with self.assertRaises(ValueError):
+            app.upload(BytesIO(raw[:-12]), len(raw) - 12)
+        uploaded = app.upload(BytesIO(raw), len(raw))
+        query = dict(source=uploaded['id'])
+        preview, _ = app.render_image(query)
+        image = cv2.imdecode(np.frombuffer(preview, np.uint8), -1)
+        self.assertEqual(image.shape, (64, 1600, 3))
+        with self.assertRaises(ValueError):
+            app.render_image(dict(query, kind='truth'))
+
+    def test_render_stop_and_exclusive_device(self):
+        app = self.app
+        request = dict(source='A/RGB', model='', scale=2, device='cpu')
+        job = app.render(request)
+        with self.assertRaises(ValueError):
+            app.start(self.request)
+        with self.assertRaises(ValueError):
+            app.render(request)
+        with self.assertRaises(ValueError):
+            app.renders.stop('wrong-id')
+        stopped = app.renders.stop(job['id'])
+        self.assertEqual(stopped['status'], 'stopped')
+        self.assertIn('ended', stopped)
+        self.assertFalse(app.renders.state()['outputs'])
+        with self.assertRaises(ValueError):
+            app.render_image(dict(id=job['id'], kind='upscale'))
+
+    def test_render_http_cli_checkpoint_upload_and_lossless_output(self):
+        app = self.app
+        run = app.runs / 'cli'
+        run.mkdir()
+        torch.save(dict(task='joint', architecture=JOINT, width=4, weights=JointRestorer(4).state_dict(),
+                        preprocessing=PNG_PREPROCESSING, mask_version=MASK_VERSION,
+                        settings=dict(band_mode='RGB', width=4)), run / 'best.pt')
+        server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+        server.dashboard = app
+        thread = threading.Thread(target=server.serve_forever, args=(0.05,))
+        thread.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(thread.join)
+        self.addCleanup(server.shutdown)
+
+        def api(path, body=None):
+            mime = 'image/png' if isinstance(body, bytes) else 'application/json'
+            if isinstance(body, dict):
+                body = json.dumps(body)
+            conn = HTTPConnection('127.0.0.1', server.server_port, timeout=20)
+            try:
+                conn.request('GET' if body is None else 'POST', '/api/' + path, body, {'Content-Type': mime})
+                response = conn.getresponse()
+                raw = response.read()
+                self.assertEqual(response.status, 200, raw[:200])
+                return json.loads(raw) if response.getheader('Content-Type') == 'application/json' else raw
+            finally:
+                conn.close()
+
+        models = api('render-options')['models']
+        cli = {m['task']: m['id'] for m in models if 'cli/best.pt' in m['label']}
+        self.assertEqual(cli.keys(), {'joint', 'v6'})
+        self.assertTrue(any('joint-asinh-v4-191.pt' in m['label'] for m in models))
+        truth = api('render-image?source=B&kind=truth&download=1')
+        self.assertEqual(truth, (app.root / 'B/truth.png').read_bytes())
+        raw = (app.root / 'B/light.png').read_bytes()
+        upload = api('upload', raw)
+        self.assertEqual((upload['width'], upload['height']), (32, 32))
+        self.assertIsNone(api('render'))
+        job = api('render', dict(source=upload['id'], model=cli['v6'], device='cpu', tile=64, halo=16,
+                                 controls=dict(contrast=.6), scale=1.5, quality='fast'))
+        url = 'render-image?id=' + job['id'] + '&kind='
+        self.assertEqual(api(url + 'source&download=1'), raw)
+        app.renders.thread.join(timeout=30)
+        result = api('render')
+        self.assertEqual(result['status'], 'done', result['message'])
+        self.assertEqual(result['options']['controls']['contrast'], .6)
+        self.assertEqual(result['outputs'], ['restored', 'upscale'])
+        for kind, size in [('restored', 32), ('upscale', 48)]:
+            png = api(url + kind + '&download=1')
+            image = cv2.imdecode(np.frombuffer(png, np.uint8), -1)
+            self.assertEqual(image.shape, (size, size, 3))
+            self.assertEqual(image.dtype, np.uint16)
 
     def test_stop_before_checkpoint(self):
         self.app.start(self.request)

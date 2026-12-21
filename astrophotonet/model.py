@@ -7,6 +7,7 @@ from torch import nn
 from torch.nn import functional as F
 
 from .images import PREPROCESSING
+from .tile_progress import tile_callback
 
 LEGACY_ARCHITECTURE = "residual-unet-6x3-v1"
 ARCHITECTURE = "residual-unet-6x3-headroom-v2"
@@ -113,6 +114,10 @@ def predict_tiled(model: Callable[..., torch.Tensor], source: np.ndarray, device
     check_tile(tile, halo)
     h, w, _ = source.shape
     core = tile - 2 * halo
+    progress = tile_callback.get()
+    if progress is not None:
+        total = len(range(0, h, core)) * len(range(0, w, core))
+        done = 0
     for y in range(0, h, core):
         for x in range(0, w, core):
             sy, sx = max(0, y - halo), max(0, x - halo)
@@ -141,4 +146,7 @@ def predict_tiled(model: Callable[..., torch.Tensor], source: np.ndarray, device
                 result = np.empty((h, w, pred.shape[-1]), dtype=np.float32)
             hh, ww = min(core, h - y), min(core, w - x)
             result[y:y + hh, x:x + ww] = pred[halo:halo + hh, halo:halo + ww].cpu().numpy()
+            if progress is not None:
+                done += 1
+                progress(done, total)
     return result

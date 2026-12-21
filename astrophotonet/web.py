@@ -6,6 +6,7 @@ import mimetypes
 import os
 import pickle
 import re
+import shutil
 import struct
 import subprocess
 import sys
@@ -25,6 +26,7 @@ from .layers import analyze, png_bytes
 from .fusion import fuse_image
 from .masks import EXPERTS, MASK_VERSION
 from .model import EXPERT, PNG_PREPROCESSING
+from . import web_render
 from .png_data import SEESTAR_NAME, png_field
 from .train_config import (V6_DEFAULTS, _PNG_OPTIONS, _V5_DEFAULTS, png_band, resolve_training_args,
                            validate_png_task, validate_v5_options, validate_v6_options)
@@ -37,6 +39,7 @@ _SIBLINGS = ('m8_t1p1', 'rosette_p1', 'lbn777', 'ngc7000')
 NAME = re.compile(r'[\w][\w.-]{0,79}')
 DECODE = threading.Semaphore(2)
 LAYER_LOCK = threading.Lock()
+UPLOAD_LIMIT = 128 * 1024 * 1024
 
 
 def image_info(path):
@@ -90,6 +93,23 @@ def thumbnail(path, mtime):
         if image is None:
             raise ValueError('图片读取失败')
         ok, buf = cv2.imencode('.jpg', image, [cv2.IMWRITE_JPEG_QUALITY, 90])
+        if not ok:
+            raise ValueError('图片编码失败')
+        return buf.tobytes()
+
+
+@lru_cache(maxsize=6)
+def _render_preview(path, mtime):
+    with DECODE:
+        image = read_cv(path, cv2.IMREAD_COLOR | cv2.IMREAD_IGNORE_ORIENTATION)
+        if image is None:
+            raise ValueError('图片读取失败')
+        h, w = image.shape[:2]
+        if max(w, h) > 1600:
+            scale = 1600 / max(w, h)
+            image = cv2.resize(image, (max(1, round(w * scale)), max(1, round(h * scale))),
+                               interpolation=cv2.INTER_AREA)
+        ok, buf = cv2.imencode('.png', image)
         if not ok:
             raise ValueError('图片编码失败')
         return buf.tobytes()
@@ -174,6 +194,7 @@ class Dashboard:
         if torch.cuda.is_available():
             self.devices.append('cuda')
         self.lock = threading.Lock()
+        self.renders = web_render.RenderQueue(self.directory, self.lock)
         self.fusing = False
         self.fusion_id = None
         self.process = None
@@ -195,6 +216,7 @@ class Dashboard:
                 self._update()
 
     def shutdown(self):
+        self.renders.stop(shutdown=True)
         with self.lock:
             process = self.process
             if process is not None and process.poll() is None:
@@ -279,6 +301,8 @@ class Dashboard:
                 raise ValueError('已有训练任务运行中')
             if self.fusing:
                 raise ValueError('正在融合图像，请等待完成')
+            if self.renders.process:
+                raise ValueError('正在渲染图像，请等待完成')
             name = data.get('name')
             folder = self._run(name)
             resume = data.get('resume') is True
@@ -418,8 +442,8 @@ class Dashboard:
             models[task] = self._run(name) / 'best.pt'
         with self.lock:
             self._update()
-            if self.active or self.fusing:
-                raise ValueError('设备正在训练或融合，请稍后再试')
+            if self.active or self.fusing or self.renders.process:
+                raise ValueError('设备正在训练、渲染或融合，请稍后再试')
             self.fusing = True
         key = uuid4().hex
         tmp = self.directory / f'{key}.png'
@@ -444,6 +468,86 @@ class Dashboard:
             if query.get('download') == '1':
                 return path.read_bytes(), 'image/png'
             return thumbnail(path, self.fusion_id), 'image/jpeg'
+
+    def _render_checkpoints(self):
+        if web_render.V4.is_file() and not web_render.V4.is_symlink():
+            yield web_render.V4
+        for filename in ('best_ema.pt', 'best.pt', 'last.pt'):
+            yield from self._best_checkpoints(filename)
+
+    def render_options(self):
+        return web_render.render_options(web_render.models(self._render_checkpoints()))
+
+    def upload(self, stream, size):
+        if not 0 < size <= UPLOAD_LIMIT:
+            raise ValueError('PNG 文件大小须在 128 MiB 以内')
+        key = 'upload-' + uuid4().hex
+        folder = self.directory / 'uploads'
+        folder.mkdir(exist_ok=True)
+        tmp = folder / f'{key}.tmp'
+        with DECODE:
+            try:
+                with tmp.open('xb+') as output:
+                    while size:
+                        chunk = stream.read(min(size, 1024 * 1024))
+                        if not chunk:
+                            raise ValueError('上传不完整')
+                        output.write(chunk)
+                        size -= len(chunk)
+                    if output.tell() < 45:
+                        raise ValueError('无效的 PNG')
+                    output.seek(8)
+                    if output.read(8) != b'\x00\x00\x00\rIHDR':
+                        raise ValueError('无效的 PNG')
+                    output.seek(-12, os.SEEK_END)
+                    if output.read() != b'\x00\x00\x00\x00IEND\xaeB`\x82':
+                        raise ValueError('PNG 文件不完整')
+                w, h, depth, color = image_info(tmp)
+                if not w or not h or w * h > 40_000_000 or color != 2 or depth not in (8, 16):
+                    raise ValueError('请上传不超过 4000 万像素的 8/16 位 RGB PNG')
+                try:
+                    image = read_cv(tmp)
+                except cv2.error as exc:
+                    raise ValueError('无效的 PNG') from exc
+                if image is None or image.shape != (h, w, 3):
+                    raise ValueError('无效的 RGB PNG')
+                tmp.replace(tmp.with_suffix('.png'))
+            finally:
+                tmp.unlink(missing_ok=True)
+        return dict(id=key, width=w, height=h)
+
+    def _render_source(self, key, kind='source'):
+        if not isinstance(key, str) or kind not in ('source', 'truth'):
+            raise ValueError('无效图片')
+        if key in self.pairs:
+            return self._pair_path(dict(pair=key, kind='light' if kind == 'source' else 'truth'))
+        if kind == 'source' and re.fullmatch('upload-[a-f0-9]{32}', key):
+            path = self.directory / 'uploads' / f'{key}.png'
+            if path.resolve().is_relative_to(path.parent) and path.is_file():
+                return path
+        raise ValueError('图片不存在')
+
+    def render(self, data):
+        source = self._render_source(data.get('source'))
+        with self.lock:
+            self._update()
+            if self.active or self.fusing or self.renders.process:
+                raise ValueError('设备正在训练、渲染或融合，请稍后再试')
+            available = web_render.models(self._render_checkpoints()) if data.get('model') else {}
+            width, height, _, _ = image_info(source)
+            return self.renders.start(data, source, self.devices, available, width, height)
+
+    def render_image(self, q):
+        kind = q.get('kind', 'source')
+        if 'id' in q:
+            source, path = self.renders.output(q['id'], kind)
+            if path is None:
+                path = self._render_source(source)
+        else:
+            path = self._render_source(q.get('source'), kind)
+        if q.get('download') == '1':
+            return path, 'image/png'
+        return _render_preview(path, path.stat().st_mtime_ns), 'image/png'
 
     def _pair_path(self, q):
         if q.get('pair') not in self.pairs or q.get('kind') not in ('light', 'truth'):
@@ -478,18 +582,26 @@ class Dashboard:
 
 
 class Handler(BaseHTTPRequestHandler):
-    def _send(self, status, data, mime='application/json', *, download=False):
-        body = data if isinstance(data, bytes) else json.dumps(data).encode()
+    def _send(self, status, data, mime='application/json', *, download=None):
+        if isinstance(data, Path):
+            size = data.stat().st_size
+        else:
+            body = data if isinstance(data, bytes) else json.dumps(data).encode()
+            size = len(body)
         self.send_response(status)
         self.send_header('Content-Type', mime)
         if download:
-            self.send_header('Content-Disposition', 'attachment; filename="fusion.png"')
-        self.send_header('Content-Length', str(len(body)))
+            self.send_header('Content-Disposition', f'attachment; filename="{download}.png"')
+        self.send_header('Content-Length', str(size))
         self.send_header('Cache-Control', 'no-store')
         self.send_header('X-Content-Type-Options', 'nosniff')
         self.send_header('Content-Security-Policy', "default-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'")
         self.end_headers()
-        self.wfile.write(body)
+        if isinstance(data, Path):
+            with data.open('rb') as stream:
+                shutil.copyfileobj(stream, self.wfile)
+        else:
+            self.wfile.write(body)
 
     def _route(self):
         host = self.headers.get('Host')
@@ -500,21 +612,36 @@ class Handler(BaseHTTPRequestHandler):
         q = {k:v[0] for k,v in parse_qs(url.query).items()}
         if self.command == 'POST':
             size = int(self.headers.get('Content-Length', 0))
+            if url.path == '/api/upload':
+                if self.headers.get_content_type() not in ('image/png', 'application/octet-stream'):
+                    raise ValueError('请上传 PNG')
+                return self._send(200, app.upload(self.rfile, size))
             if self.headers.get_content_type() != 'application/json' or not 0 < size <= 65536:
                 raise ValueError('无效请求')
             data = json.loads(self.rfile.read(size))
             if not isinstance(data, dict):
                 raise ValueError('无效请求')
+            if url.path == '/api/render':
+                return self._send(200, app.render(data))
+            if url.path == '/api/render-stop':
+                return self._send(200, app.renders.stop(data.get('id')))
             if url.path == '/api/fuse':
                 return self._send(200, app.fuse(data))
             if url.path == '/api/start':
                 return self._send(200, app.start(data))
             if url.path == '/api/stop':
                 return self._send(200, app.stop(data.get('name')))
+        elif url.path == '/api/render-options':
+            return self._send(200, app.render_options())
+        elif url.path == '/api/render':
+            return self._send(200, app.renders.state())
+        elif url.path == '/api/render-image':
+            name = q.get('kind', 'source') if q.get('download') == '1' else None
+            return self._send(200, *app.render_image(q), download=name)
         elif url.path == '/api/experts':
             return self._send(200, app.experts())
         elif url.path == '/api/fusion':
-            return self._send(200, *app.fusion_image(q), download=q.get('download') == '1')
+            return self._send(200, *app.fusion_image(q), download='fusion' if q.get('download') == '1' else None)
         elif url.path == '/api/catalog':
             return self._send(200, app.catalog())
         elif url.path == '/api/state':
@@ -523,7 +650,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, *app.layers(q))
         elif url.path == '/api/image':
             return self._send(200, *app.image(q))
-        elif url.path in ('/', '/app.js', '/style.css'):
+        elif url.path in ('/', '/app.js', '/style.css', '/studio.js', '/studio.css', '/logo.svg'):
             path = STATIC / (url.path[1:] or 'index.html')
             return self._send(200, path.read_bytes(), mimetypes.guess_type(path.name)[0] + '; charset=utf-8')
         self._send(404, {'error':'不存在'})

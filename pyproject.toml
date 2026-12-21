@@ -31,4 +31,4 @@ astrophotonet = "astrophotonet.cli:main"
 packages = ["astrophotonet", "astrophotonet.v5", "astrophotonet.v6", "astrophotonet.superres"]
 
 [tool.setuptools.package-data]
-astrophotonet = ["static/*.html", "static/*.css", "static/*.js"]
+astrophotonet = ["static/*.html", "static/*.css", "static/*.js", "static/*.svg"]
