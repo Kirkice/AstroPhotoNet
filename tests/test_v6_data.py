@@ -6,9 +6,9 @@ import cv2
 import numpy as np
 import torch
 
-from sirlimax.data import Patches
-from sirlimax.png_data import PngPair, SceneInputs, frame_thumbnail, tone_thumbnail
-from sirlimax.v6.data import CropSampler
+from astrophotonet.data import Patches
+from astrophotonet.png_data import PngPair, SceneInputs, frame_thumbnail, tone_thumbnail
+from astrophotonet.v6.data import CropSampler
 
 
 class V6DataTests(unittest.TestCase):

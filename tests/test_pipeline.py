@@ -8,11 +8,11 @@ import torch
 from astropy.io import fits
 from torch import nn
 
-from sirlimax.data import prepare_pair
-from sirlimax.images import read_finished, write_finished
-from sirlimax.model import LEGACY_ARCHITECTURE, bounded_residual, predict_tiled
-from sirlimax.postprocess import coverage_feather, protect_compact_sources
-from sirlimax.training import _gradient_error, train
+from astrophotonet.data import prepare_pair
+from astrophotonet.images import read_finished, write_finished
+from astrophotonet.model import LEGACY_ARCHITECTURE, bounded_residual, predict_tiled
+from astrophotonet.postprocess import coverage_feather, protect_compact_sources
+from astrophotonet.training import _gradient_error, train
 
 
 class PipelineTests(unittest.TestCase):

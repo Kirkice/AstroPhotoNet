@@ -7,12 +7,12 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from sirlimax.denoise import _components, _expert_loss, load_denoiser, train_png
-from sirlimax.images import read_finished, write_finished
-from sirlimax.masks import EXPERTS, MASK_VERSION
-from sirlimax.model import DENOISER, ResidualUNet, predict_tiled, read_checkpoint
-from sirlimax.png_data import PngPair
-from sirlimax.train_config import add_training_arguments, resolve_training_args
+from astrophotonet.denoise import _components, _expert_loss, load_denoiser, train_png
+from astrophotonet.images import read_finished, write_finished
+from astrophotonet.masks import EXPERTS, MASK_VERSION
+from astrophotonet.model import DENOISER, ResidualUNet, predict_tiled, read_checkpoint
+from astrophotonet.png_data import PngPair
+from astrophotonet.train_config import add_training_arguments, resolve_training_args
 
 
 class DenoiseTests(unittest.TestCase):

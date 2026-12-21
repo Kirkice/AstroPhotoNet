@@ -8,11 +8,11 @@ from tempfile import TemporaryDirectory
 import numpy as np
 import torch
 
-from sirlimax.denoise import train_png
-from sirlimax.images import write_finished
-from sirlimax.png_data import png_field
-from sirlimax.train_config import add_training_arguments, resolve_training_args
-from sirlimax.web import Dashboard
+from astrophotonet.denoise import train_png
+from astrophotonet.images import write_finished
+from astrophotonet.png_data import png_field
+from astrophotonet.train_config import add_training_arguments, resolve_training_args
+from astrophotonet.web import Dashboard
 
 
 CONFIGS = Path(__file__).resolve().parents[1] / 'configs'

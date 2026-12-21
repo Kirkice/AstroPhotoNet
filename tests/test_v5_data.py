@@ -6,7 +6,7 @@ import cv2
 import numpy as np
 import torch
 
-from sirlimax.png_data import PngPair, SceneInputs, frame_box, frame_thumbnail
+from astrophotonet.png_data import PngPair, SceneInputs, frame_box, frame_thumbnail
 
 
 class V5DataTests(unittest.TestCase):

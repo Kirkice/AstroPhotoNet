@@ -6,12 +6,12 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from sirlimax.denoise import (_joint_stars, _joint_terms, _low_frequency, _transition_error,
+from astrophotonet.denoise import (_joint_stars, _joint_terms, _low_frequency, _transition_error,
                               load_denoiser, predict_png, train_png)
-from sirlimax.images import write_finished
-from sirlimax.joint import LEGACY_JOINT, JointRestorer, _project, _render, _tone_grid, render_frame
-from sirlimax.png_data import PngPair
-from sirlimax.train_config import resolve_training_args
+from astrophotonet.images import write_finished
+from astrophotonet.joint import LEGACY_JOINT, JointRestorer, _project, _render, _tone_grid, render_frame
+from astrophotonet.png_data import PngPair
+from astrophotonet.train_config import resolve_training_args
 
 
 class JointTests(unittest.TestCase):

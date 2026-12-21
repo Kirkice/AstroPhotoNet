@@ -6,9 +6,9 @@ import cv2
 import numpy as np
 import torch
 
-from sirlimax.fusion import Fusion, fuse_image
-from sirlimax.model import EXPERT, ResidualUNet, predict_tiled
-from sirlimax.train_config import validate_png_task
+from astrophotonet.fusion import Fusion, fuse_image
+from astrophotonet.model import EXPERT, ResidualUNet, predict_tiled
+from astrophotonet.train_config import validate_png_task
 
 
 class FusionTests(unittest.TestCase):

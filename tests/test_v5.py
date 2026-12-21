@@ -9,16 +9,16 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from sirlimax.denoise import _initialize_v5, load_denoiser, predict_png, train_png
-from sirlimax.evaluation import evaluate
-from sirlimax.images import write_finished
-from sirlimax.joint import JointRestorer, JOINT
-from sirlimax.masks import MASK_VERSION, read_rgb
-from sirlimax.model import PNG_PREPROCESSING
-from sirlimax.train_config import resolve_training_args
-from sirlimax.v5 import PRESETS
-from sirlimax.v5.metrics import star_metrics
-from sirlimax.v5.model import AstroFusion
+from astrophotonet.denoise import _initialize_v5, load_denoiser, predict_png, train_png
+from astrophotonet.evaluation import evaluate
+from astrophotonet.images import write_finished
+from astrophotonet.joint import JointRestorer, JOINT
+from astrophotonet.masks import MASK_VERSION, read_rgb
+from astrophotonet.model import PNG_PREPROCESSING
+from astrophotonet.train_config import resolve_training_args
+from astrophotonet.v5 import PRESETS
+from astrophotonet.v5.metrics import star_metrics
+from astrophotonet.v5.model import AstroFusion
 
 
 class AstroFusionTests(unittest.TestCase):

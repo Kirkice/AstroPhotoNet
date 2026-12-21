@@ -7,19 +7,19 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from sirlimax.denoise import load_denoiser, predict_png, train_png
-from sirlimax.images import read_cv, write_cv
-from sirlimax.joint import JOINT, WAVELET_JOINT, JointRestorer
-from sirlimax.masks import MASK_VERSION
-from sirlimax.model import PNG_PREPROCESSING
-from sirlimax.train_config import resolve_training_args
-from sirlimax.v6 import ARCHITECTURE, BASELINE, LEGACY
-from sirlimax.v6.controls import BRANCHES, PRESETS, Strengths
-from sirlimax.v6.migration import migrate
-from sirlimax.v6.diagnostics import _limits, _touching, diagnose
+from astrophotonet.denoise import load_denoiser, predict_png, train_png
+from astrophotonet.images import read_cv, write_cv
+from astrophotonet.joint import JOINT, WAVELET_JOINT, JointRestorer
+from astrophotonet.masks import MASK_VERSION
+from astrophotonet.model import PNG_PREPROCESSING
+from astrophotonet.train_config import resolve_training_args
+from astrophotonet.v6 import ARCHITECTURE, BASELINE, LEGACY
+from astrophotonet.v6.controls import BRANCHES, PRESETS, Strengths
+from astrophotonet.v6.migration import migrate
+from astrophotonet.v6.diagnostics import _limits, _touching, diagnose
 
 
-class AstroBeautyTests(unittest.TestCase):
+class AstroPhotoNetTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -38,6 +38,19 @@ class AstroBeautyTests(unittest.TestCase):
                           settings=dict(band_mode='RGB', width=4, train=['M45'], val=['M78']),
                           optimizer={'state': {}}, history=[{'epoch': 191}])
         torch.save(self.state, self.source)
+
+    def test_pre_rename_v65_predictions_match_native_checkpoint(self):
+        migrate(self.source, self.output)
+        state = torch.load(self.output, weights_only=True)
+        legacy = self.root / 'prior.pt'
+        rgb = torch.linspace(0., 1., 32).expand(1, 19, 32, 32)
+        with torch.inference_mode():
+            expected = load_denoiser(self.output, self.cpu, 'v6')(rgb)
+            for tag in ('astrobeauty-naf-unet-v6.5', 'astroloom-naf-unet-v6.5'):
+                with self.subTest(tag=tag):
+                    torch.save(dict(state, architecture=tag), legacy)
+                    actual = load_denoiser(legacy, self.cpu, 'v6')(rgb)
+                    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
 
     def test_diagnostic_limits_and_directional_edges(self):
         base = torch.tensor([.1, .9, .5, 0., 0.])

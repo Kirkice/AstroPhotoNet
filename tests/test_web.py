@@ -10,10 +10,10 @@ import cv2
 import numpy as np
 import torch
 
-from sirlimax.joint import JOINT, JointRestorer
-from sirlimax.masks import MASK_VERSION
-from sirlimax.model import PNG_PREPROCESSING
-from sirlimax.web import Dashboard
+from astrophotonet.joint import JOINT, JointRestorer
+from astrophotonet.masks import MASK_VERSION
+from astrophotonet.model import PNG_PREPROCESSING
+from astrophotonet.web import Dashboard
 
 
 class DashboardTests(unittest.TestCase):
@@ -101,7 +101,7 @@ class DashboardTests(unittest.TestCase):
         cfg = data / 'joint.toml'
         cfg.write_text('split="../pairs.toml"\ntask="joint"\nrun="../runs/sky"\ndevice="cpu"\n'
                        'patch=16\nwidth=4\nsteps=1\nbatch=1\nepochs=1\n')
-        with patch('sirlimax.web._DEFAULT_ROOT', data):
+        with patch('astrophotonet.web._DEFAULT_ROOT', data):
             app = Dashboard(cfg, data, root / 'runs')
             self.addCleanup(app.shutdown)
             self.assertEqual({k for k, role in app.roles.items() if role == 'train'}, set(names))
@@ -125,7 +125,7 @@ class DashboardTests(unittest.TestCase):
         custom = Dashboard(config, data, root / 'runs')
         self.addCleanup(custom.shutdown)
         self.assertNotIn('m8_t1p1', custom.pairs)
-        with patch('sirlimax.web._DEFAULT_ROOT', data):
+        with patch('astrophotonet.web._DEFAULT_ROOT', data):
             app = Dashboard(config, data, root / 'runs')
             self.addCleanup(app.shutdown)
             self.assertEqual({k for k, v in app.roles.items() if v == 'train'}, {'m8_t1p1', 'rosette_p1'})

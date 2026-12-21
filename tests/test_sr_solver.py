@@ -3,7 +3,7 @@ import unittest
 import torch
 from torch.nn import functional as F
 
-from sirlimax.superres.solver import _Camera, refine
+from astrophotonet.superres.solver import _Camera, refine
 
 
 class SolverTests(unittest.TestCase):

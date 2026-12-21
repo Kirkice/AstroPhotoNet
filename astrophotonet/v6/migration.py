@@ -7,24 +7,24 @@ import torch
 from ..joint import JOINT
 from ..masks import MASK_VERSION
 from ..model import PNG_PREPROCESSING
-from . import ARCHITECTURE, BASELINE, LEGACY
-from .model import AstroBeauty
+from . import ARCHITECTURE, BASELINE, LEGACY, checkpoint_architecture
+from .model import AstroPhotoNet
 
 
-def load_v6(path: Path, *, v4_only: bool = False) -> AstroBeauty:
+def load_v6(path: Path, *, v4_only: bool = False) -> AstroPhotoNet:
     state = torch.load(path, map_location="cpu", weights_only=True)
     if not isinstance(state, dict):
         raise ValueError("expected a PNG checkpoint dictionary")
-    signature = state.get("task"), state.get("architecture")
+    signature = state.get("task"), checkpoint_architecture(state.get("architecture"))
     native = signature[0] == "v6" and signature[1] in (BASELINE, LEGACY, ARCHITECTURE)
     if signature != ("joint", JOINT) and (v4_only or not native):
-        expected = "joint V4" if v4_only else "joint V4 or AstroBeauty V6"
+        expected = "joint V4" if v4_only else "joint V4 or AstroPhotoNet V6.5"
         raise ValueError(f"checkpoint task and architecture must match {expected}")
     if state.get("preprocessing") != PNG_PREPROCESSING or state.get("mask_version") != MASK_VERSION:
         raise ValueError("checkpoint preprocessing or mask version does not match this runtime")
     settings = state.get("settings")
     if not isinstance(settings, dict) or settings.get("band_mode") != "RGB":
-        raise ValueError("AstroBeauty V6 requires an RGB checkpoint")
+        raise ValueError("AstroPhotoNet V6.5 requires an RGB checkpoint")
     width = state.get("width")
     if type(width) is not int or width < 1 or settings.get("width", width) != width:
         raise ValueError("invalid or inconsistent checkpoint width")
@@ -34,11 +34,11 @@ def load_v6(path: Path, *, v4_only: bool = False) -> AstroBeauty:
 
     if signature[1] == ARCHITECTURE:
         with torch.device("meta"):
-            model = AstroBeauty(width)
+            model = AstroPhotoNet(width)
     else:
         # V6.0 had just the V4 parameters. V6.4 already had every adapter
         # except Spatial FiLM. Never repair a partial or mistagged checkpoint.
-        model = AstroBeauty(width)
+        model = AstroPhotoNet(width)
         prefixes = ("spatial.",) if signature[1] == LEGACY else ("priors.", "scene.", "details.", "spatial.")
         adapters = {k: v for k, v in model.state_dict().items() if k.startswith(prefixes)}
         if adapters.keys() & weights.keys():
@@ -47,7 +47,7 @@ def load_v6(path: Path, *, v4_only: bool = False) -> AstroBeauty:
     try:
         model.load_state_dict(weights, strict=True, assign=True)
     except RuntimeError as exc:
-        raise ValueError(f"incompatible AstroBeauty weights: {exc}") from exc
+        raise ValueError(f"incompatible AstroPhotoNet weights: {exc}") from exc
     model.png_settings = settings
     model.legacy_details = signature[1] == LEGACY
     model.disabled = frozenset(settings.get("disable", ()))

@@ -22,7 +22,7 @@ from .quality import Diagnostics
 from .star_metrics import StarReference
 from .train_config import png_band
 from .training import get_device
-from .v6 import ARCHITECTURE, BASELINE, LEGACY
+from .v6 import ARCHITECTURE, BASELINE, LEGACY, checkpoint_architecture
 
 
 def _checkpoints(models, pairs):
@@ -36,6 +36,8 @@ def _checkpoints(models, pairs):
         names.add(label.casefold())
         path = Path(filename).resolve()
         state = torch.load(path, map_location='meta', weights_only=True)
+        if isinstance(state, dict):
+            state['architecture'] = checkpoint_architecture(state.get('architecture'))
         if not isinstance(state, dict) or (state.get('task'), state.get('architecture')) not in (
                 ('joint', JOINT), ('v6', BASELINE), ('v6', LEGACY), ('v6', ARCHITECTURE)):
             raise ValueError(f'{path}: expected joint V4 or native V6 inference weights')

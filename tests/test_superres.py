@@ -10,9 +10,9 @@ import cv2
 import numpy as np
 import torch
 
-from sirlimax.cli import main
-from sirlimax.images import read_cv, write_cv
-from sirlimax.superres.engine import upscale_bgr16
+from astrophotonet.cli import main
+from astrophotonet.images import read_cv, write_cv
+from astrophotonet.superres.engine import upscale_bgr16
 
 
 class AstroSRTests(unittest.TestCase):
@@ -82,7 +82,7 @@ class AstroSRTests(unittest.TestCase):
             write_cv(source, bgr)
 
             def run(dest):
-                cmd = ['sirlimax', 'superres', '--device', 'cpu', '--source', str(source),
+                cmd = ['astrophotonet', 'superres', '--device', 'cpu', '--source', str(source),
                        '--output', str(dest), '--scale', '1']
                 with patch.object(sys, 'argv', cmd), redirect_stderr(io.StringIO()):
                     main()

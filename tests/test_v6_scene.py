@@ -2,8 +2,8 @@ import unittest
 
 import torch
 
-from sirlimax.v6.color import GRADE_SIZE, grade_rgb, rgb_to_oklab
-from sirlimax.v6.scene import SceneEncoder, SpatialFiLM
+from astrophotonet.v6.color import GRADE_SIZE, grade_rgb, rgb_to_oklab
+from astrophotonet.v6.scene import SceneEncoder, SpatialFiLM
 
 
 class SceneTests(unittest.TestCase):

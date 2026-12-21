@@ -17,7 +17,7 @@ from .stack import stack_rgb
 from .train_config import add_training_arguments, resolve_training_args
 from .training import get_device, train
 from .v5 import KNOBS, PRESETS
-from .v6 import controls as beauty
+from .v6 import controls as v6_controls
 
 
 def _decompose(args) -> None:
@@ -112,8 +112,8 @@ def _denoise(args) -> None:
     device = get_device(args.device)
     print(f"Denoising on {device}", file=sys.stderr)
     v6 = args.task == "v6"
-    knobs, presets = (beauty.KNOBS, beauty.PRESETS) if v6 else (KNOBS, PRESETS)
-    supplied = {k for k in set(KNOBS) | set(beauty.KNOBS) if getattr(args, k) is not None}
+    knobs, presets = (v6_controls.KNOBS, v6_controls.PRESETS) if v6 else (KNOBS, PRESETS)
+    supplied = {k for k in set(KNOBS) | set(v6_controls.KNOBS) if getattr(args, k) is not None}
     if (args.preset and args.preset not in presets) or supplied.difference(knobs) or (args.disable and not v6):
         raise ValueError(f"unsupported preset or controls for {args.task}")
     model = load_denoiser(args.checkpoint, device, task=args.task)
@@ -183,7 +183,7 @@ def _web(args) -> None:
 
 
 def main() -> None:
-    cli = argparse.ArgumentParser(prog="sirlimax", description="Paired residual U-Net for deep-sky post-processing")
+    cli = argparse.ArgumentParser(prog="astrophotonet", description="AstroPhotoNet · Deep-sky image restoration, training and diagnostics")
     cmds = cli.add_subparsers(dest="command", required=True)
 
     stack = cmds.add_parser("stack-rgb", help="make a linear RGB FITS from mono RGB lights and matching master calibration ZIPs")
@@ -244,10 +244,10 @@ def main() -> None:
     denoise.add_argument("--checkpoint", type=Path, required=True)
     denoise.add_argument("--task", choices=("full", "joint", "v5", "v6"), default="full")
     _sr_flags(denoise)
-    denoise.add_argument("--preset", choices=sorted(PRESETS.keys() | beauty.PRESETS.keys()),
+    denoise.add_argument("--preset", choices=sorted(PRESETS.keys() | v6_controls.PRESETS.keys()),
                          help="V5/V6 adjustment preset (default natural)")
-    denoise.add_argument("--disable", nargs="+", choices=beauty.BRANCHES, help="ablate V6 branches")
-    for knob in sorted(set(KNOBS) | set(beauty.KNOBS)):
+    denoise.add_argument("--disable", nargs="+", choices=v6_controls.BRANCHES, help="ablate V6 branches")
+    for knob in sorted(set(KNOBS) | set(v6_controls.KNOBS)):
         help_text = ("V6 faint-star protection independent of shrink, in [0, 1]" if knob == "protect"
                      else f"{knob} strength in [0, 1]")
         denoise.add_argument("--" + knob.replace("_", "-"), type=float, help=help_text)

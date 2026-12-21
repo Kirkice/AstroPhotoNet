@@ -75,7 +75,7 @@ def _masters(archive: ZipFile, groups: dict) -> tuple[dict, dict]:
 def stack_rgb(lights_path: Path, calibration_path: Path, output: Path, binning: int) -> None:
     if binning < 1:
         raise ValueError("--bin must be a positive integer")
-    with ZipFile(lights_path) as lights, ZipFile(calibration_path) as masters, TemporaryDirectory(prefix="sirlimax-stack-", dir=output.parent) as tmp:
+    with ZipFile(lights_path) as lights, ZipFile(calibration_path) as masters, TemporaryDirectory(prefix="astrophotonet-stack-", dir=output.parent) as tmp:
         groups = _groups(lights)
         darks, flats = _masters(masters, groups)
 

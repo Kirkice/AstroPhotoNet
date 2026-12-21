@@ -2,8 +2,8 @@ import unittest
 
 import torch
 
-from sirlimax.v6.controls import strengths
-from sirlimax.v6.detail import DetailHeads, contrast_delta, guard_wavelet, star_delta
+from astrophotonet.v6.controls import strengths
+from astrophotonet.v6.detail import DetailHeads, contrast_delta, guard_wavelet, star_delta
 
 
 def _star():

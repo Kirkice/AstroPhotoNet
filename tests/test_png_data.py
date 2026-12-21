@@ -8,10 +8,10 @@ import cv2
 import numpy as np
 import torch
 
-from sirlimax.data import Patches
-from sirlimax.decomposition import decompose
-from sirlimax.masks import load_masks
-from sirlimax.png_data import PngPair, png_field
+from astrophotonet.data import Patches
+from astrophotonet.decomposition import decompose
+from astrophotonet.masks import load_masks
+from astrophotonet.png_data import PngPair, png_field
 
 
 class PngDataTests(unittest.TestCase):
@@ -118,7 +118,7 @@ class PngDataTests(unittest.TestCase):
         options = [cv2.IMWRITE_PNG_COMPRESSION, 0]
         self.assertTrue(cv2.imwrite(str(path), light, options))
         stamp = path.stat()
-        with patch("sirlimax.masks.decompose", wraps=decompose) as split:
+        with patch("astrophotonet.masks.decompose", wraps=decompose) as split:
             blank = PngPair(self.path, 96, True, "stars")
             self.assertEqual(blank.crop(0, 96, None)[0][3].max(), 0)
             self.assertTrue(cv2.imwrite(str(self.path / "truth.png"), light))
@@ -137,7 +137,7 @@ class PngDataTests(unittest.TestCase):
             self.assertEqual(split.call_count, 2)
             load_masks(path, refresh=True)
             self.assertEqual(split.call_count, 3)
-            with patch("sirlimax.masks.MASK_VERSION", "changed"):
+            with patch("astrophotonet.masks.MASK_VERSION", "changed"):
                 load_masks(path)
                 self.assertEqual(split.call_count, 4)
 

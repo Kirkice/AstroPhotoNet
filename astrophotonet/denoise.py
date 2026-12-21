@@ -26,10 +26,10 @@ from .v5 import ARCHITECTURE as V5
 from .v5.model import AstroFusion
 from .v5.losses import objective, strengths_for
 from .v6.migration import load_v6
-from .v6 import ARCHITECTURE as V6, LEGACY as V6_LEGACY
+from .v6 import ARCHITECTURE as V6, LEGACY as V6_LEGACY, checkpoint_architecture
 from .v6.optimization import Optimization
-from .v6.model import AstroBeauty
-from .v6.losses import objective as beauty_objective
+from .v6.model import AstroPhotoNet
+from .v6.losses import objective as v6_objective
 from .training import _save_checkpoint, get_device
 
 
@@ -56,6 +56,7 @@ def _checkpoint(path: Path, task: str) -> dict:
     supported = JOINT_VERSIONS if task == "joint" else (architecture,)
     if task == "v6":
         supported = (V6, V6_LEGACY)
+        state["architecture"] = checkpoint_architecture(state.get("architecture"))
     if state.get("architecture") not in supported or state.get("preprocessing") != PNG_PREPROCESSING:
         raise ValueError(f"expected a train-png {task} checkpoint with matching architecture and preprocessing")
     if task != "full" and state.get("mask_version") != MASK_VERSION:
@@ -86,7 +87,7 @@ def load_denoiser(path: Path, device: torch.device, task: str = "full") -> torch
 
 @torch.inference_mode()
 def predict_png(model, source_path: Path, device: torch.device, tile: int, halo: int, *, strengths=None):
-    if strengths is not None and not isinstance(model, (AstroFusion, AstroBeauty)):
+    if strengths is not None and not isinstance(model, (AstroFusion, AstroPhotoNet)):
         raise ValueError("strength controls require V5 or V6")
     if not isinstance(model, (JointRestorer, AstroFusion)):
         return predict_tiled(model, read_finished(source_path), device, tile, halo)
@@ -94,7 +95,7 @@ def predict_png(model, source_path: Path, device: torch.device, tile: int, halo:
     if directory.name.strip().upper() in {"RGB", "SHO", "L", "NGC7000"} and png_band(directory) != model.band_mode:
         raise ValueError(f"{directory}: expected {model.band_mode} input for this checkpoint")
     rgb = read_rgb(source_path)
-    if isinstance(model, AstroBeauty):
+    if isinstance(model, AstroPhotoNet):
         from .v6.inference import predict
         return predict(model, source_path, rgb, device, tile, halo, strengths)
     if isinstance(model, AstroFusion):
@@ -306,7 +307,7 @@ def _epoch(model, loader, device, args, epoch, optimizer=None, optimization=None
     totals = None
     preview = None
     with torch.set_grad_enabled(training):
-        report = os.environ.get("SIRLIMAX_PROGRESS") == "1"
+        report = os.environ.get("ASTROPHOTONET_PROGRESS") == "1"
         last_update = 0
         for step, (source, target, auxiliary) in enumerate(loader, 1):
             source, target = source.to(device), target.to(device)
@@ -342,7 +343,7 @@ def _epoch(model, loader, device, args, epoch, optimizer=None, optimization=None
                 terms = objective(source, target, prediction, proposal, auxiliary, scene, knobs, args, style_only)
                 diff = prediction - target
             elif args.task == "v6":
-                terms = beauty_objective(source, target, prediction, confidence, mapped, reference, args,
+                terms = v6_objective(source, target, prediction, confidence, mapped, reference, args,
                                          baseline=baseline, proposal=proposal)
                 diff = prediction - target
             elif expert:
@@ -435,6 +436,27 @@ def _ancestry(settings, val_fields):
     return seen, sorted(set(settings["val"] + settings.get("ancestor_val", [])))
 
 
+def _relocate_pairs(settings, checkpoint):
+    """Rebase a moved runs/<name>/ checkpoint's missing res/ paths, not external data."""
+    run = checkpoint.resolve().parent
+    if run.parent.name != "runs" or not settings.get("train"):
+        return
+    root = run.parent.parent
+    old = next((p for p in Path(settings["train"][0]).parents if p.name == "res"), None)
+    if old is None or old == root / "res" or old.exists() or not (root / "res").is_dir():
+        return
+
+    def relocate(value):
+        path = Path(value)
+        return str(root / "res" / path.relative_to(old)) if path.is_relative_to(old) else value
+
+    for key in ("train", "val", "style_pairs", "ancestor_train", "ancestor_val"):
+        if key in settings:
+            settings[key] = [relocate(p) for p in settings[key]]
+    if "grades" in settings:
+        settings["grades"] = {relocate(p): grade for p, grade in settings["grades"].items()}
+
+
 def _upgrade_v6(state, model):
     # The new spatial adapter follows the old adapters, but precedes the
     # backbone optimizer group. Preserve every existing AdamW parameter id.
@@ -478,6 +500,8 @@ def train_png(args) -> None:
         raise ValueError(f"sky-field leakage between train and validation: {', '.join(sorted(overlap))}")
     architecture = _architecture(args.task)
     previous = _checkpoint(args.resume, args.task) if args.resume else None
+    if previous:
+        _relocate_pairs(previous["settings"], args.resume)
     width = previous["width"] if args.width is None else args.width
     if width < 1:
         raise ValueError("width must be positive")
@@ -527,7 +551,7 @@ def train_png(args) -> None:
     torch.manual_seed(args.seed)
     if args.task == "v6":
         if previous:
-            model = AstroBeauty(width)
+            model = AstroPhotoNet(width)
         else:
             model = load_v6(args.init_from)
             model.legacy_details = False

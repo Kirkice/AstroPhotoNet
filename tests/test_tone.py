@@ -6,11 +6,11 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from sirlimax.denoise import predict_png
-from sirlimax.images import write_finished
-from sirlimax.joint import JointRestorer
-from sirlimax.png_data import PngPair
-from sirlimax.tone import FrameTone, apply_tone
+from astrophotonet.denoise import predict_png
+from astrophotonet.images import write_finished
+from astrophotonet.joint import JointRestorer
+from astrophotonet.png_data import PngPair
+from astrophotonet.tone import FrameTone, apply_tone
 
 
 class ToneTests(unittest.TestCase):

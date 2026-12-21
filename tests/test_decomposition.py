@@ -2,7 +2,7 @@ import unittest
 
 import numpy as np
 
-from sirlimax.decomposition import decompose
+from astrophotonet.decomposition import decompose
 
 
 class DecompositionTests(unittest.TestCase):

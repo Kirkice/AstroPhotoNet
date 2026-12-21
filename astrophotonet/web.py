@@ -336,7 +336,7 @@ class Dashboard:
             if not all(groups.values()):
                 raise ValueError('请至少选择一个训练天体和一个验证天体')
             validate_png_task(options['task'], groups['train'] + groups['val'])
-            cmd = [sys.executable, '-u', '-m', 'sirlimax', 'train-png', '--run', str(folder)]
+            cmd = [sys.executable, '-u', '-m', 'astrophotonet', 'train-png', '--run', str(folder)]
             for group, paths in groups.items():
                 cmd.extend(['--' + group, *paths])
             for k in _PNG_OPTIONS:
@@ -377,7 +377,7 @@ class Dashboard:
             with (self.directory / f'{name}.log').open('a', encoding='utf-8') as log:
                 print(f"[{time.strftime('%H:%M:%S')}] {'Resume' if resume else 'Start'} · {name}", file=log, flush=True)
                 self.process = subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT, start_new_session=True,
-                                                env=dict(os.environ, SIRLIMAX_PROGRESS='1'))
+                                                env=dict(os.environ, ASTROPHOTONET_PROGRESS='1'))
             self.active = item
             self._save(item)
             threading.Thread(target=self._watch, args=(self.process,), daemon=True).start()

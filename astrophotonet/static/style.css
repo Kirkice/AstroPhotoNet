@@ -106,6 +106,7 @@ h2,
   justify-content: space-between;
 }
 .brand {
+  white-space: nowrap;
   font-size: 18px;
   font-weight: 670;
   letter-spacing: -0.5px;

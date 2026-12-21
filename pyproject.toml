@@ -3,9 +3,10 @@ requires = ["setuptools>=69"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "sirlimax-resnet"
+name = "astrophotonet"
 version = "0.1.0"
-description = "Paired residual U-Net for deep-sky image finishing"
+description = "Deep-sky image restoration, star-aware enhancement and full-resolution diagnostics"
+readme = "README.md"
 requires-python = ">=3.10"
 dependencies = [
     "numpy>=1.24,<3",
@@ -17,14 +18,17 @@ dependencies = [
     "tomli>=2,<3; python_version < '3.11'",
 ]
 
+[project.urls]
+Repository = "https://github.com/Kirkice/AstroPhotoNet"
+
 [project.optional-dependencies]
 onnx = ["onnx>=1.16,<2", "onnxruntime>=1.18,<2"]
 
 [project.scripts]
-sirlimax = "sirlimax.cli:main"
+astrophotonet = "astrophotonet.cli:main"
 
 [tool.setuptools]
-packages = ["sirlimax", "sirlimax.v5", "sirlimax.v6", "sirlimax.superres"]
+packages = ["astrophotonet", "astrophotonet.v5", "astrophotonet.v6", "astrophotonet.superres"]
 
 [tool.setuptools.package-data]
-sirlimax = ["static/*.html", "static/*.css", "static/*.js"]
+astrophotonet = ["static/*.html", "static/*.css", "static/*.js"]

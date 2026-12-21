@@ -12,16 +12,16 @@ from unittest.mock import patch
 import numpy as np
 import torch
 
-from sirlimax.cli import main
-from sirlimax.comparison import compare
-from sirlimax.evaluation import _score, evaluate
-from sirlimax.images import read_cv, write_cv, write_finished
-from sirlimax.joint import JOINT, JointRestorer
-from sirlimax.masks import MASK_VERSION
-from sirlimax.model import DENOISER, PNG_PREPROCESSING, ResidualUNet
-from sirlimax.quality import Diagnostics
-from sirlimax.star_metrics import StarReference
-from sirlimax.v6.migration import migrate
+from astrophotonet.cli import main
+from astrophotonet.comparison import compare
+from astrophotonet.evaluation import _score, evaluate
+from astrophotonet.images import read_cv, write_cv, write_finished
+from astrophotonet.joint import JOINT, JointRestorer
+from astrophotonet.masks import MASK_VERSION
+from astrophotonet.model import DENOISER, PNG_PREPROCESSING, ResidualUNet
+from astrophotonet.quality import Diagnostics
+from astrophotonet.star_metrics import StarReference
+from astrophotonet.v6.migration import migrate
 
 
 class EvaluationTests(unittest.TestCase):
@@ -220,7 +220,7 @@ class ComparisonTests(unittest.TestCase):
         light = np.full((37, 45, 3), (44, 55, 77), np.uint8)
         for name in ('truth.png', 'light.png'):
             write_cv(self.pair / name, light)
-        cmd = ['sirlimax', 'compare-png', '--pairs', str(self.pair), '--output', str(self.output),
+        cmd = ['astrophotonet', 'compare-png', '--pairs', str(self.pair), '--output', str(self.output),
                '--device', 'cpu', '--tile', '64', '--halo', '8']
         for label, path in self.args.model:
             cmd.extend(['--model', label, str(path)])
@@ -259,7 +259,7 @@ class ComparisonTests(unittest.TestCase):
         source, dest = self.pair / 'light.png', self.pair / 'result.png'
         image = np.full((21, 33, 3), 16661, np.uint16)
         write_cv(source, image)
-        cmd = ['sirlimax', 'denoise', '--source', str(source), '--output', str(dest), '--task', 'v6',
+        cmd = ['astrophotonet', 'denoise', '--source', str(source), '--output', str(dest), '--task', 'v6',
                '--device', 'cpu', '--checkpoint', str(self.ema), '--overall', '0', '--protect']
         with patch.object(sys, 'argv', cmd + ['.7']), redirect_stderr(io.StringIO()):
             main()

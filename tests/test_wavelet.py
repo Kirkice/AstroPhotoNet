@@ -3,9 +3,9 @@ import unittest
 import numpy as np
 import torch
 
-from sirlimax.joint import JointRestorer, render_frame
-from sirlimax.model import predict_tiled
-from sirlimax.wavelet import WaveletGains, band_errors, decompose
+from astrophotonet.joint import JointRestorer, render_frame
+from astrophotonet.model import predict_tiled
+from astrophotonet.wavelet import WaveletGains, band_errors, decompose
 
 
 class WaveletTests(unittest.TestCase):

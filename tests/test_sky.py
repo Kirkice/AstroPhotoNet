@@ -2,7 +2,7 @@ import unittest
 
 import numpy as np
 
-from sirlimax.sky import sky_grid
+from astrophotonet.sky import sky_grid
 
 
 def _priors(shape):

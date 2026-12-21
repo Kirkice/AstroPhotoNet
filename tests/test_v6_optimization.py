@@ -9,18 +9,18 @@ from unittest.mock import patch
 import numpy as np
 import torch
 
-from sirlimax.denoise import train_png
-from sirlimax.images import write_finished
-from sirlimax.joint import JOINT, JointRestorer
-from sirlimax.masks import MASK_VERSION
-from sirlimax.model import PNG_PREPROCESSING
-from sirlimax.png_data import png_field
-from sirlimax.train_config import add_training_arguments, resolve_training_args
-from sirlimax.training import _save_checkpoint
-from sirlimax.v6 import LEGACY
-from sirlimax.v6.model import AstroBeauty
-from sirlimax.v6.migration import load_v6
-from sirlimax.v6.optimization import Optimization, Schedule
+from astrophotonet.denoise import _relocate_pairs, train_png
+from astrophotonet.images import write_finished
+from astrophotonet.joint import JOINT, JointRestorer
+from astrophotonet.masks import MASK_VERSION
+from astrophotonet.model import PNG_PREPROCESSING
+from astrophotonet.png_data import png_field
+from astrophotonet.train_config import add_training_arguments, resolve_training_args
+from astrophotonet.training import _save_checkpoint
+from astrophotonet.v6 import LEGACY
+from astrophotonet.v6.model import AstroPhotoNet
+from astrophotonet.v6.migration import load_v6
+from astrophotonet.v6.optimization import Optimization, Schedule
 
 
 def resolve(*flags):
@@ -30,6 +30,19 @@ def resolve(*flags):
 
 
 class OptimizationTests(unittest.TestCase):
+    def test_relocated_checkpoint_preserves_pair_grades_and_external_paths(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            new = root / 'AstroPhotoNet'
+            (new / 'res').mkdir(parents=True)
+            old = root / 'previous' / 'res'
+            external = str(root / 'external' / 'B')
+            saved = dict(train=[str(old / 'A')], val=[external], grades={str(old / 'A'): 'B', external: 'A'})
+            _relocate_pairs(saved, new / 'runs' / 'fit' / 'last.pt')
+            self.assertEqual(saved['train'], [str(new / 'res' / 'A')])
+            self.assertEqual(saved['val'], [external])
+            self.assertEqual(saved['grades'], {str(new / 'res' / 'A'): 'B', external: 'A'})
+
     def test_warmup_peak_cosine_floor_and_constant(self):
         for warmup, kind, expected in [(2, 'cosine', [5, 10, 6, 2, 2]),
                                        (0, 'cosine', [10, 8, 4, 2, 2]),
@@ -125,7 +138,7 @@ class OptimizationTests(unittest.TestCase):
                 light = rng.uniform(.05, .5, (48, 48, 3)).astype(np.float32)
                 write_finished(root / name / 'light.png', light)
                 write_finished(root / name / 'truth.png', light * factor)
-            model = AstroBeauty(4)
+            model = AstroPhotoNet(4)
             with torch.no_grad():
                 for p in model.parameters():
                     p.add_(.01 * torch.randn_like(p))
@@ -171,7 +184,7 @@ class OptimizationTests(unittest.TestCase):
                            '--batch', 1, '--patch', 32, '--width', 4, '--device', 'cpu', '--stage', 'joint',
                            '--epochs', 1, '--resume', path, '--accumulate', 1, '--run', root / 'new',
                            '--grad-interval', 0, '--ema-decay', 0)
-            model = AstroBeauty(4)
+            model = AstroPhotoNet(4)
             backbone = list(model.backbone())
             old = set(backbone) | set(model.spatial.parameters())
             adapters = [p for p in model.parameters() if p not in old]
@@ -222,7 +235,7 @@ class OptimizationTests(unittest.TestCase):
                 if path == full / 'last.pt' and checkpoint['epoch'] == 1:
                     _save_checkpoint(snapshot, checkpoint)
 
-            with patch('sirlimax.denoise._save_checkpoint', save):
+            with patch('astrophotonet.denoise._save_checkpoint', save):
                 train_png(resolve(*flags, '--run', full, '--init-from', initial, '--epochs', 2))
             train_png(resolve(*flags, '--run', resumed, '--resume', snapshot, '--epochs', 1))
             state = torch.load(resumed / 'last.pt', weights_only=True)

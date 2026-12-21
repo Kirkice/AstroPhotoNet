@@ -3,7 +3,7 @@ from argparse import SUPPRESS, ArgumentParser
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from sirlimax.train_config import add_training_arguments, resolve_training_args
+from astrophotonet.train_config import add_training_arguments, resolve_training_args
 
 
 class TrainingConfigTests(unittest.TestCase):

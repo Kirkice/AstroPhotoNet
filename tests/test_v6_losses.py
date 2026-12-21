@@ -3,7 +3,7 @@ from types import SimpleNamespace
 
 import torch
 
-from sirlimax.v6.losses import _continuity, loss_weights, objective
+from astrophotonet.v6.losses import _continuity, loss_weights, objective
 
 
 class AestheticLossTests(unittest.TestCase):

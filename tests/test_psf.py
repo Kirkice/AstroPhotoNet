@@ -3,7 +3,7 @@ import unittest
 import numpy as np
 import torch
 
-from sirlimax.psf import psf_centers, psf_loss
+from astrophotonet.psf import psf_centers, psf_loss
 
 
 def _detect(field, noise, dtype=np.uint16):

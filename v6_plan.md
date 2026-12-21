@@ -1,4 +1,4 @@
-# AstroBeauty V6 实现计划
+# AstroPhotoNet V6.5 实现计划
 
 目标：让深空摄影成片更有层次，允许调色、缩星和压制光晕。输入为已拉伸的 8/16 位 RGB PNG，输出为 16 位 RGB PNG。只处理单帧；不引入 FITS 支线或超分训练集。以 `models/joint-asinh-v4-191.pt` 为画质基线，保留可复现的原尺寸结果。
 
@@ -18,20 +18,20 @@
 
 复用 V4 的 15 通道输入、NAF-UNet、背景/星云/恒星三专家、五层小波、FrameTone 与 Asinh。拼接分块残差后只计算一次全图低频场，继续使用 V4 的有界细节合成。使用同一张图、同一设备和相同 `--tile`、`--halo` 比较 `joint` 与 `v6`；不要把不同裁块配置引起的边界差异归为迁移误差。
 
-`denoise --task v6` 可直接读取 V4、旧版 `astrobeauty-naf-unet-v6` 或新架构 `astrobeauty-naf-unet-v6.4`。迁移只生成独立推理检查点，不覆盖原权重，也不继承优化器。新权重严格校验所有分支。
+`denoise --task v6` 可直接读取 V4、旧版 V6、V6.4 及改名前后的 V6.5 权重。AstroPhotoNet V6.5 使用 `astrophotonet-naf-unet-v6.5` 标记。迁移只生成独立推理检查点，不覆盖原权重，也不继承优化器。新权重严格校验所有分支。
 
 ```bash
-python -m sirlimax migrate-v6 --source models/joint-asinh-v4-191.pt --output output/v6-base.pt
-python -m sirlimax denoise --task v6 --checkpoint output/v6-base.pt --source light.png --output output/v6.png
+python -m astrophotonet migrate-v6 --source models/joint-asinh-v4-191.pt --output output/v6-base.pt
+python -m astrophotonet denoise --task v6 --checkpoint output/v6-base.pt --source light.png --output output/v6.png
 ```
 
 ## 2. AstroSR：单帧离线重建
 
 ```bash
 # 独立放大已精修的 PNG，无需模型
-python -m sirlimax superres --source light.png --scale 2 --quality pro --output output/sr.png
+python -m astrophotonet superres --source light.png --scale 2 --quality pro --output output/sr.png
 # 一次完成原尺寸推理和超分，不经过中间文件量化
-python -m sirlimax denoise --task v6 --checkpoint models/joint-asinh-v4-191.pt --source light.png --upscale 2 --quality pro --output output/v6-2x.png
+python -m astrophotonet denoise --task v6 --checkpoint models/joint-asinh-v4-191.pt --source light.png --upscale 2 --quality pro --output output/v6-2x.png
 ```
 
 倍率 `1 / 1.5 / 2 / 3 / 4`，半像素向上取整。独立放大默认 2×；`denoise` 默认 1×，不改变原有输出。`--device auto` 优先 CUDA、其次 MPS，均不可用时用 CPU。图像分析、插值和 PNG 编解码使用 CPU，迭代重建使用指定设备。
@@ -66,7 +66,7 @@ python -m sirlimax denoise --task v6 --checkpoint models/joint-asinh-v4-191.pt -
 同一对只允许列一次。训练 `--stage adapter` 冻结 V4。从 Adapter EMA 比较 `configs/v6_decoder.toml`（末一级）与 `configs/v6_decoder2.toml`（末两级及星云渐变连续性损失）。M45 与 M78 用于验证，LBN777 留作独立测试。原来的 `joint`、`finetune` 仍可用于全主干对照，主干学习率分别为 `--lr` 的 1/3 和 0.3。若要接续联合微调可运行：
 
 ```bash
-python -m sirlimax train-png --config configs/v6_adapter.toml --stage finetune --init-from runs/v6-joint/best.pt --run runs/v6-finetune --lr 0.00001 --epochs 15
+python -m astrophotonet train-png --config configs/v6_adapter.toml --stage finetune --init-from runs/v6-joint/best.pt --run runs/v6-finetune --lr 0.00001 --epochs 15
 ```
 
 ### 推理与消融

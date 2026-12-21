@@ -2,7 +2,7 @@ import unittest
 
 import numpy as np
 
-from sirlimax.superres.analyzer import analyze
+from astrophotonet.superres.analyzer import analyze
 
 
 def _moffat(frame, x, y, width, beta=3, amplitude=0.6, aspect=1):

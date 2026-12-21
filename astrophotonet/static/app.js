@@ -21,7 +21,7 @@ const tasks = {
   full: { label: '整图降噪', hint: '整图重建，兼顾色彩和星点' },
   joint: { label: 'Joint 三专家联合降噪', hint: '背景、星云和星点专家联合训练，逐像素融合' },
   v5: { label: 'AstroFusion V5', hint: 'RGB · 四专家融合与恒星保护，分阶段学习信号恢复和调色' },
-  v6: { label: 'AstroBeauty V6', hint: 'RGB · 从 V4 或 V6 权重起步，按参考图等级学习细节与色彩' },
+  v6: { label: 'AstroPhotoNet V6.5', hint: 'RGB · 从 V4 或 V6 权重起步，按参考图等级学习细节与色彩' },
   sky: { label: 'SkyClean 背景净化', hint: '背景蒙版 · 抑制亮度与彩色噪声', strength: 0.8 },
   nebula: { label: 'NebulaRestore 星云修复', hint: '星云蒙版 · 保留多尺度结构与细节', strength: 0.6 },
   stars: { label: 'StarRestore 星点保护', hint: '星点蒙版 · 保护通量、星色与位置', strength: 0.25 },
@@ -1167,7 +1167,7 @@ function initGraph() {
     const color = getComputedStyle(path).getPropertyValue('--tone');
     for (const id of [a, b]) $(id).style.setProperty('--wire', color);
   }
-  const storageKey = 'sirilmax.node-layout.v1';
+  const storageKey = 'astrophotonet.node-layout.v1';
   function layout(saved) {
     for (const node of nodes) {
       const pos = saved?.[node.id];

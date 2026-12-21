@@ -12,7 +12,7 @@ from .detail import DetailHeads, contrast_delta, guard_wavelet, star_delta
 from .scene import SceneEncoder, SpatialFiLM
 
 
-class AstroBeauty(JointRestorer):
+class AstroPhotoNet(JointRestorer):
     def __init__(self, width: int = 32):
         super().__init__(width, architecture=JOINT)
         self.architecture = ARCHITECTURE

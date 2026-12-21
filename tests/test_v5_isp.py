@@ -2,9 +2,9 @@ import unittest
 
 import torch
 
-from sirlimax.tone import apply_tone
-from sirlimax.v5.isp import WaveletGains, global_tone, render
-from sirlimax.wavelet import decompose
+from astrophotonet.tone import apply_tone
+from astrophotonet.v5.isp import WaveletGains, global_tone, render
+from astrophotonet.wavelet import decompose
 
 
 def _scene(base):

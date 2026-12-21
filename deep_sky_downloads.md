@@ -1,4 +1,4 @@
-# SirliMax-ResNet 深空摄影下载清单
+# AstroPhotoNet 深空摄影下载清单
 
 共 **53 组**单帧亮场与同源后期成片：Moana Project 45 组、SR Astrophysics 8 组。对应机器可读清单：[deep_sky_pairs.csv](deep_sky_pairs.csv)。
 

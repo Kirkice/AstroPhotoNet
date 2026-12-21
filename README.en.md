@@ -1,0 +1,308 @@
+<div align="center">
+
+# AstroPhotoNet
+
+[简体中文](README.md) &nbsp; | &nbsp; **English**
+
+**Deep-sky image restoration, stellar profile preservation and full-resolution diagnostics**
+
+[Quick start](#quick-start) · [Models and weights](#models-and-weights) · [Results](#results) · [Studio](#studio) · [Diagnostics](#diagnostics) · [Data and licensing](#data-and-licensing)
+
+</div>
+
+[![Full field: input on the left and AstroPhotoNet V4 on the right](assets/v4/8567-overview.png)](assets/v4/8567-overview.png)
+
+*The same field before and after processing with V4, epoch 191. Both panels use the same display scale. Click to enlarge.*
+
+AstroPhotoNet starts with a stacked deep-sky image. It learns separate corrections for the sky background, diffuse nebulosity and stars. Global tone mapping and local detail restoration are evaluated separately, so you can check whether a darker sky came at the cost of faint stars, distorted stellar profiles or broken gradients.
+
+**Using a Seestar? Start with a stretched RGB PNG.** The included V4 checkpoint can process a single stack without a reference image or training data. For linear data, see the [FITS workflow](#linear-fits).
+
+> [!IMPORTANT]
+> This project produces display images. Neural processing does not replace dark or flat calibration. Keep the raw exposures and linear stack for photometry and for checking whether faint structures are real.
+
+## Quick start
+
+### 1. Get the code
+
+Use Git and **Python 3.10 or newer**. Skip the large training images if you only need inference. In PowerShell:
+
+```powershell
+$env:GIT_LFS_SKIP_SMUDGE = '1'
+git clone https://github.com/Kirkice/AstroPhotoNet.git
+Remove-Item Env:GIT_LFS_SKIP_SMUDGE
+cd AstroPhotoNet
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+```
+
+<details>
+<summary>Linux / macOS</summary>
+
+```bash
+GIT_LFS_SKIP_SMUDGE=1 git clone https://github.com/Kirkice/AstroPhotoNet.git
+cd AstroPhotoNet
+python3 -m venv .venv
+source .venv/bin/activate
+```
+
+On Apple Silicon, use a native arm64 Python environment.
+
+</details>
+
+### 2. Install and select a device
+
+For NVIDIA RTX acceleration, install a compatible CUDA build of PyTorch in the active environment using the [official installer guide](https://pytorch.org/get-started/locally/). Then run these commands from the repository root:
+
+```bash
+python -m pip install -e .
+astrophotonet --help
+python -c "import torch; print('PyTorch:', torch.__version__, 'CUDA:', torch.cuda.is_available(), 'MPS:', torch.backends.mps.is_available())"
+```
+
+`astrophotonet` and `python -m astrophotonet` are equivalent. Automatic device selection prefers **CUDA → MPS → CPU**. Override it with `--device cuda`, `--device mps` or `--device cpu`. FITS calibration, registration and stacking run on the CPU.
+
+### 3. Process a stack
+
+Save your stretched 8-bit or 16-bit RGB image as `light.png`, without an alpha channel.
+
+```bash
+astrophotonet denoise --task joint --checkpoint models/joint-asinh-v4-191.pt --source light.png --output output/result.png
+```
+
+The result is a **16-bit RGB PNG at the original resolution**. Inference uses overlapping tiles with `--tile 512 --halo 96` by default. If GPU memory is limited, try `--tile 384 --halo 96`. Use multiples of eight and keep `tile > 2 × halo`. Smaller tiles do not downsample the output.
+
+<details>
+<summary>No stack available? Download the LBN 777 pair only</summary>
+
+Install [Git LFS](https://git-lfs.com/), then run:
+
+```bash
+git lfs install
+git lfs pull --include="res/lbn777/*.png"
+astrophotonet denoise --task joint --checkpoint models/joint-asinh-v4-191.pt --source res/lbn777/light.png --output output/lbn777-v4.png
+```
+
+Compare `light.png`, the output and `truth.png` side by side. The reference is a calibrated stack rather than an artist's edit. It is useful for examining the trade-off between noise reduction and the preservation of faint dust.
+
+</details>
+
+## Models and weights
+
+| Model | Input and command | Availability | Intended use |
+|---|---|---|---|
+| **V4 · Joint** | Stretched RGB · `denoise --task joint` | [Epoch 191](models/joint-asinh-v4-191.pt) | First inference, fixed baseline, full-frame comparisons |
+| **V6.5 · AstroPhotoNet** | Stretched RGB · `denoise --task v6` | Initialize from V4; train the new branches locally | Scene conditioning, star protection and gradient diagnostics |
+| V5 · AstroFusion | Stretched RGB · `denoise --task v5` | Train locally | Experiments separating restoration from style |
+| **M15 · FITS** | Linear FITS stack · `infer` | [Epoch 32](models/m15-soft-tone-v2.pt) | Linear workflow and ONNX integration |
+
+V6.5 can load V4 weights directly. New branches start with zero correction: **migration alone does not train them**. RGB PNG and FITS checkpoints are not interchangeable. The loader also recognizes V6, V6.4 and pre-rename V6.5 checkpoints.
+
+## Results
+
+### From a full field to individual stars
+
+[![Matched crops of a dust lane, a star group with nebulosity and a faint star field](assets/v4/8567-details.png)](assets/v4/8567-details.png)
+
+*Each panel is a 480 × 272 native-resolution crop. Top to bottom: dust lane, bright stars and gas, faint star field. Input on the left, V4 on the right.*
+
+In `IMG_8567.jpg` (1289 × 1072), median grayscale intensity rose from 52 to 60 in the dust-lane crop and fell from 29 to 20 in the faint star field. Of 4,735 measurable input stars, 4,569 matched a detection in the output (**96.49%**). Intensities use a 0–255 display scale. They do not measure signal-to-noise ratio or absolute flux. [Stellar profile analysis, in Chinese](v5_analysis.md)
+
+### Full-frame error on held-out fields
+
+V4 continued from V3 epoch 164 on 31 image pairs. Validation loss on M78 selected epoch 191. The four images below were held out of model selection for that experiment. Values are normalized full-resolution RGB mean absolute error against `truth.png`. Lower is better; bold indicates the lowest error in each row.
+
+| Held-out image | Unprocessed Light | V3 · 164 | V4 · 191 |
+|---|---:|---:|---:|
+| Seestar · M45, capture 1 | 0.074708 | **0.046817** | 0.048544 |
+| Seestar · M45, capture 2 | 0.047299 | 0.011538 | **0.010462** |
+| Moana · M45 RGB | **0.021526** | 0.042784 | 0.039904 |
+| Moana · LBN 777 | **0.029385** | 0.056870 | 0.053218 |
+
+V4 improved on V3 in three of four images. On both Moana images, the original stack remained closer to the reference than either model. These four images cover only two fields. Review the input, stellar profiles and faint gradients alongside whole-frame error before choosing a checkpoint.
+
+## Imaging architecture
+
+V6.5 retains the NAF-style residual U-Net from V4. It encodes the field once, predicts local corrections on tiles and combines them in full-image coordinates.
+
+```mermaid
+flowchart LR
+    I[RGB stack] --> G[Scene encoder]
+    I --> P[Star, sky and diffuse priors]
+    P --> U[Tiled residual U-Net]
+    G -->|Spatial conditioning| U
+    G --> C[Asinh tone and OKLab color]
+    I --> C
+    U --> E[Sky, nebula and star experts]
+    U --> W[Wavelet, contrast and star corrections]
+    E --> S[Full-frame assembly and projection]
+    W --> S
+    S --> R[Bounded residual composition]
+    C --> R
+    R --> O[16-bit RGB PNG]
+```
+
+- **Global color.** A preview of the entire field guides tone and OKLab adjustments so that tiles share a consistent exposure.
+- **Local structure.** The 19 input channels combine image data, soft masks, scene context and signal priors. Only training requires a reference image.
+- **Stars and gradients.** The model treats stellar cores, wings and diffuse structures separately. The P0 experiment attenuates new wavelet-induced jumps in weak signals and penalizes out-of-range corrections before soft limiting.
+
+[Network](astrophotonet/v6/model.py) · [Full-resolution inference](astrophotonet/v6/inference.py) · [Losses](astrophotonet/v6/losses.py) · [V6 experimental design, in Chinese](v6_plan.md)
+
+## Studio
+
+**AstroPhotoNet Studio** is a local dashboard for grouping data, editing training parameters, monitoring epochs, comparing validation crops and inspecting layers. It does not require Node.js. To use the bundled pairs, fetch the Git LFS objects under `res/` first.
+
+```bash
+git lfs install
+git lfs pull --include="res/**"
+astrophotonet web --config configs/v6_adapter.toml --port 8877
+```
+
+Open [127.0.0.1:8877](http://127.0.0.1:8877/). Check the training and validation fields, initial checkpoint and run name before starting. Previews come from saved runs, not unsaved parameter changes. Closing the browser leaves training active. Stopping the server discards the unfinished epoch.
+
+For a fresh V4 run, use [`configs/joint.toml`](configs/joint.toml). Without `--config`, Studio loads the standalone RGB denoising task rather than V4.
+
+## Paired data and training
+
+### Data contract
+
+Each sample directory contains two registered, identically oriented RGB images with the same dimensions. Both must already be stretched. The first analysis writes a `masks/` cache, so the data directory must be writable.
+
+| Role | Contents | Recommendation |
+|---|---|---|
+| `light.png` | Light-only stack or live stack | Retain the noise and gradients expected at inference time |
+| `truth.png` | Calibrated stack or finished image of the same field | Record exposure, calibration and editing differences |
+| Field | Captures, crops and exposure variants of the same object | Keep the entire group in one split to avoid leakage |
+
+See the [default RGB split](configs/rgb.toml). V6 supports reference quality grades: A receives full supervision, B is weighted by local structural agreement, C retains coarse and tonal supervision, and D is excluded via `exclude`. Relative paths in TOML resolve from the configuration file; CLI paths resolve from the working directory.
+
+### V6.5 training routes
+
+| Configuration | Trainable components | Peak learning rate | Run directory |
+|---|---|---:|---|
+| [Adapter](configs/v6_adapter.toml) | Scene, spatial and detail branches; V4 frozen | `5e-5` | `runs/v6-adapter/` |
+| [Decoder](configs/v6_decoder.toml) | Final decoder level | `1e-6` | `runs/v6-decoder/` |
+| [Decoder2](configs/v6_decoder2.toml) | Final two decoder levels | `3e-6` | `runs/v6-decoder2/` |
+| [P0](configs/v6_p0.toml) | Final two levels with gradient protection and loss balancing | `3e-6` | `runs/v6-p0/` |
+
+Train the Adapter first. The other three configurations are **parallel experiments**, each initialized from the Adapter's `best_ema.pt`. They do not depend on one another. For example, to run P0:
+
+```bash
+astrophotonet train-png --config configs/v6_adapter.toml
+astrophotonet train-png --config configs/v6_p0.toml
+astrophotonet denoise --task v6 --checkpoint runs/v6-p0/best_ema.pt --source light.png --preset natural --output output/p0.png
+```
+
+P0 supervises RGB slopes at 2, 4, 8, 16, 32, 64 and 128 pixels. `balance_ratio = 0.2` targets 20% of the weighted low-frequency gradient norm, not a fixed percentage of total loss. Training backpropagates `train_optimized_loss`, while validation and EMA selection use fixed weights. The checkpoint stores `wavelet_guard` for inference; P0 already enables it during `initial_validation`.
+
+### Checkpoints and resuming
+
+| File | Purpose |
+|---|---|
+| `best.pt` | Regular weights with the lowest validation loss |
+| `best_ema.pt` | Independently selected moving-average weights for inference or initialization, not optimizer recovery |
+| `last.pt` | Last complete epoch, AdamW, EMA, schedule and active gradient-balancing state |
+| `metrics.jsonl` | Epoch losses, per-field scores, learning rate and sampled gradient norms |
+
+```bash
+astrophotonet train-png --config configs/v6_p0.toml --resume runs/v6-p0/last.pt --epochs 5
+```
+
+`--epochs 5` adds five epochs. Keep the data split and training objective unchanged. Resuming does not restart a completed cosine schedule. To change stage or loss settings, use `--init-from` with a new `--run`. Do not rank runs by total loss when their objectives differ.
+
+## Diagnostics
+
+### Evaluate a held-out field
+
+The Adapter validates on M78. Decoder, Decoder2 and P0 give M78 and M45 equal weight during selection. The three M45 views together account for half of the validation score and **are no longer independent tests** for those runs. The following example uses LBN 777. Choose a new output directory.
+
+```bash
+astrophotonet compare-png --pairs res/lbn777 --model V4 models/joint-asinh-v4-191.pt --model Adapter runs/v6-adapter/best_ema.pt --model P0 runs/v6-p0/best_ema.pt --output output/holdout
+```
+
+Inspect `report.md`, `report.json`, native-resolution PNGs and matched crops. Ask three questions:
+
+1. Did reducing background noise also erase faint nebulosity?
+2. Are faint-star matches, centroids and FWHM stable? Did dark rings appear around bright stars?
+3. Did smooth regions acquire new intensity steps, bands or clipped colors? Compare against Light first, then the reference.
+
+### Trace a change to its processing stage
+
+```bash
+astrophotonet diagnose-png --checkpoint runs/v6-adapter/best_ema.pt --pairs res/denoise/M78 --output output/trace-m78
+```
+
+`diagnose-png` can inspect training or validation images. It uses the `natural` preset and records intermediate results around tone mapping, color grading, RGB projection, wavelets and soft limiting. `report.json` includes added and removed jumps, high-frequency Tanh saturation and shadow compression.
+
+| Artifact | Interpretation |
+|---|---|
+| `jumps.png` | Red: added; blue: removed; yellow: retained. Edges are matched by position and direction, then dilated for display |
+| `gradient.png` | Maximum RGB slope error in smooth reference regions; white at 0.02 and above |
+| `tanh95.png` / `shoulder.png` / `deep.png` | Absolute high-frequency gain at 0.95, entry into soft limiting, and residual response derivative below 0.1 |
+| `*.npy` | Unclipped HWC RGB float32 values. Residual PNGs use mid-gray for zero and 4× gain for visibility |
+
+> A full trace of one 4656 × 3520 image can occupy about 2 GB. Start with one field. Detected jumps are diagnostic leads, not a count of visible bands.
+
+## Additional workflows
+
+<details>
+<summary>Layer decomposition, independent RGB denoising and offline upscaling</summary>
+
+```bash
+astrophotonet decompose --source light.png --output output/layers
+astrophotonet superres --source light.png --scale 2 --quality pro --output output/upscaled.png
+```
+
+Neither command requires model weights. Decomposition exports stars, candidate nebulosity, sky, soft masks and reconstruction error. Add the three layers directly without reapplying the masks. A low reconstruction error does not guarantee physical separation. To upscale after restoration, pass `--upscale 2` to `denoise`.
+
+[`configs/denoise.toml`](configs/denoise.toml) trains the standalone `full` model. For layer-specific experiments, generate masks with `masks`, train `sky`, `nebula` and `stars` experts separately and combine them with `fuse`. Use `astrophotonet <command> --help` for options.
+
+</details>
+
+### AstroFusion V5
+
+V5 separates restoration, style and joint fine-tuning. It uses a distinct 24-channel input and a stellar bypass. Train with [`v5_restore.toml`](configs/v5_restore.toml), [`v5_style.toml`](configs/v5_style.toml) and [`v5_joint.toml`](configs/v5_joint.toml), in that order. No pretrained V5 weights are included. [V4 vs. V5 review, in Chinese](v5_analysis.md)
+
+### Linear FITS
+
+Use `infer` for a linear stack. The included M15 checkpoint was trained and checked only on this globular cluster. It is not a general-purpose Seestar model.
+
+```bash
+astrophotonet infer --source source.fits --checkpoint models/m15-soft-tone-v2.pt --baseline output/baseline.png --output output/m15.png
+```
+
+<details>
+<summary>Reproduce M15 calibration, registration, training and ONNX export</summary>
+
+Use entry **044 M15** in the [download index](deep_sky_downloads.md). Place the two ZIP archives and `M15.jpg` in `datasets/044_M15/` without extracting the archives. This reduced-resolution example exercises the workflow:
+
+```bash
+astrophotonet stack-rgb --lights datasets/044_M15/M15_60sec_1x1_RGB.zip --calibration datasets/044_M15/Calibration_Masters_G90.zip --output datasets/044_M15/source_bin8.fits --bin 8
+astrophotonet prepare --source datasets/044_M15/source_bin8.fits --target datasets/044_M15/M15.jpg --field M15 --align --max-side 512 --output datasets/044_M15/pair_preview
+astrophotonet train --config configs/train.toml
+python -m pip install -e ".[onnx]"
+astrophotonet export-onnx --checkpoint runs/m15_config/last.pt --output output/astrophotonet.onnx
+```
+
+`stack-rgb` expects monochrome exposures taken through separate R/G/B filters, not Bayer frames. Start at `prepare` if you already have a linear stack. For native resolution use `--bin 1` and omit `--max-side`. For a real validation run, remove `train_only` from the [FITS configuration](configs/train.toml) and specify separate validation fields.
+
+The ONNX graph contains only the fixed-size, six-channel tile network. External runtimes must reproduce [input preprocessing](astrophotonet/images.py) and [post-stitch star protection and coverage fading](astrophotonet/postprocess.py).
+
+</details>
+
+## Data and licensing
+
+The code is distributed under the [MIT License](LICENSE). Third-party images, calibration frames and datasets retain their original terms. The pairs below were registered and stacked from **Moana Project** exposures licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
+
+| Field and paired images | Source | Pair construction |
+|---|---|---|
+| [LBN 777](res/lbn777/) | [Baby Eagle](https://erellaz.com/moana/open-datasets/baby-eagle/) | Same 131 RGB lights; reference calibrated with a 120 s master dark and RGB flats |
+| [M8](res/m8_t1p1/) | [Lagoon Nebula](https://erellaz.com/moana/open-datasets/lagoon-nebula/) | T1P1 only, 54 RGB lights; reference calibrated with a 120 s master dark and RGB flats |
+| [Rosette Nebula](res/rosette_p1/) | [Rosette Nebula](https://erellaz.com/moana/open-datasets/rosette-nebula/) | P1 only, 61 × 300 s RGB; reference calibrated with a master dark and RGB flats |
+| [NGC 7000](res/ngc7000/) | [Cygnus Wall](https://erellaz.com/moana/open-datasets/ngc-7000/) | 45 min light-only vs. 23 h 30 min calibrated stack; SII / Hα / OIII, excluded from natural-color RGB training |
+
+M15 training data: [Moana Project · M15](https://erellaz.com/moana/open-datasets/m15/), subject to the [project's data terms](https://erellaz.com/moana/open-datasets/). See the [download index](deep_sky_downloads.md) and [CSV catalogue](deep_sky_pairs.csv) for additional exposures and corresponding finished images.
+
+---
+
+Developer check: `python -m unittest discover -s tests -v`. The Windows directory symlink test requires Developer Mode or equivalent privileges. Keep local `runs/`, `output/`, raw exposures and unlicensed material out of commits.

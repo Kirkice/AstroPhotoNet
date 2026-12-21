@@ -5,7 +5,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from sirlimax.layers import export_layers
+from astrophotonet.layers import export_layers
 
 
 class LayerExportTests(unittest.TestCase):
