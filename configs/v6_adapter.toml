@@ -1,0 +1,53 @@
+task = "v6"
+stage = "adapter"
+split = "rgb.toml"
+init_from = "../models/joint-asinh-v4-191.pt"
+run = "../runs/v6-adapter"
+width = 32
+patch = 512
+batch = 1
+accumulate = 1
+steps = 200
+epochs = 10
+val_patches = 32
+seed = 44
+lr = 0.0001
+chroma_weight = 0.6
+star_weight = 0.15
+low_freq_weight = 0.5
+wavelet_weight = 0.25
+tone_weight = 0.3
+patience = 15
+device = "auto"
+
+# Conservative starting policy, not a visual rating: structurally weight
+# the Seestar edits. Unlisted real/calibration pairs get full supervision.
+grade_b = [
+  "../res/B33 马头星云与 NGC 2024 火焰星云",
+  "../res/IC 1805 心脏星云",
+  "../res/IC 2118 女巫头星云",
+  "../res/IC 405 火焰之星星云",
+  "../res/IC 405 火焰之星星云 IMG_8549",
+  "../res/IC 405 火焰之星星云 IMG_8556",
+  "../res/IC 405 火焰之星星云 IMG_8562",
+  "../res/IC 405 火焰之星星云与 IC 410 蝌蚪星云",
+  "../res/IC 410 蝌蚪星云",
+  "../res/IC 443 水母星云",
+  "../res/IC 63 仙后座幽灵星云",
+  "../res/M33 三角座星系",
+  "../res/M33 三角座星系 IMG_8557",
+  "../res/M42 猎户座大星云",
+  "../res/M42 猎户座大星云 IMG_8559",
+  "../res/NGC 1491 化石足迹星云",
+  "../res/NGC 1499 加州星云",
+  "../res/NGC 2174 猴头星云",
+  "../res/NGC 2237 玫瑰星云",
+  "../res/NGC 2359 雷神头盔星云",
+  "../res/NGC 7380 巫师星云",
+  "../res/Sh2-157 龙虾钳星云",
+  "../res/Sh2-157 龙虾钳星云与 NGC 7635 气泡星云",
+  "../res/Sh2-171 NGC 7822 与 Ced 214",
+]
+grade_c = []
+exclude = []
+disable = []

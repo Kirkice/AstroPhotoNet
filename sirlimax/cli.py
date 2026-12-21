@@ -17,6 +17,7 @@ from .stack import stack_rgb
 from .train_config import add_training_arguments, resolve_training_args
 from .training import get_device, train
 from .v5 import KNOBS, PRESETS
+from .v6 import controls as beauty
 
 
 def _decompose(args) -> None:
@@ -100,12 +101,19 @@ def _denoise(args) -> None:
     _check_images(args, png=args.task == "v6" or args.upscale != 1)
     device = get_device(args.device)
     print(f"Denoising on {device}", file=sys.stderr)
-    model = load_denoiser(args.checkpoint, device, task=args.task)
+    v6 = args.task == "v6"
+    knobs, presets = (beauty.KNOBS, beauty.PRESETS) if v6 else (KNOBS, PRESETS)
+    supplied = {k for k in set(KNOBS) | set(beauty.KNOBS) if getattr(args, k) is not None}
+    if (args.preset and args.preset not in presets) or supplied.difference(knobs) or (args.disable and not v6):
+        raise ValueError(f"unsupported preset or controls for {args.task}")
     strengths = None
-    if args.preset or any(getattr(args, key) is not None for key in KNOBS):
-        defaults = PRESETS[args.preset or "natural"]
-        strengths = tuple(default if getattr(args, key) is None else getattr(args, key)
-                          for key, default in zip(KNOBS, defaults))
+    if args.preset or supplied:
+        defaults = presets[args.preset or "natural"]
+        strengths = tuple(getattr(args, key) if key in supplied else default
+                          for key, default in zip(knobs, defaults))
+    model = load_denoiser(args.checkpoint, device, task=args.task)
+    if args.disable:
+        model.disabled = model.disabled.union(args.disable)
     result = predict_png(model, args.source, device, args.tile, args.halo, strengths=strengths)
     if args.upscale == 1:
         write_finished(args.output, result)
@@ -224,9 +232,11 @@ def main() -> None:
     denoise.add_argument("--checkpoint", type=Path, required=True)
     denoise.add_argument("--task", choices=("full", "joint", "v5", "v6"), default="full")
     _sr_flags(denoise)
-    denoise.add_argument("--preset", choices=PRESETS, help="V5 adjustment preset (default natural)")
-    for knob in KNOBS:
-        denoise.add_argument("--" + knob, type=float, help=f"V5 {knob} strength in [0, 1]")
+    denoise.add_argument("--preset", choices=sorted(PRESETS.keys() | beauty.PRESETS.keys()),
+                         help="V5/V6 adjustment preset (default natural)")
+    denoise.add_argument("--disable", nargs="+", choices=beauty.BRANCHES, help="ablate V6 branches")
+    for knob in sorted(set(KNOBS) | set(beauty.KNOBS)):
+        denoise.add_argument("--" + knob.replace("_", "-"), type=float, help=f"{knob} strength in [0, 1]")
     denoise.add_argument("--output", type=Path, required=True)
     denoise.add_argument("--device", default="auto")
     _tile_flags(denoise)

@@ -10,6 +10,7 @@ from .masks import EXPERTS, load_masks, read_rgb
 from .psf import psf_centers
 from .sky import sky_grid
 from .v5.analyzer import analyze, fill_channels
+from .v6.data import CropSampler, structural_confidence
 
 
 # Flat camera exports start with a catalog ID, followed by a title and optional IMG number.
@@ -100,7 +101,9 @@ def frame_box(rgb: np.ndarray, y, x, h, w, *, rotation=0, flip=False) -> torch.T
 class SceneInputs:
     """Use the same field coordinates for augmented crops and overlapping inference tiles."""
 
-    def __init__(self, path: Path, rgb: np.ndarray, *, astro: bool = True, v5: bool = False):
+    def __init__(self, path: Path, rgb: np.ndarray, *, astro: bool = True, v5: bool = False, v6: bool = False):
+        if v5 and v6:
+            raise ValueError("v5 and v6 require different scene inputs")
         masks = load_masks(path, rgb=rgb)
         self.priors = tuple(masks[k] for k in EXPERTS)
         h, w = rgb.shape[:2]
@@ -114,11 +117,20 @@ class SceneInputs:
         self.context = 0.75 * thumb + 0.25 * thumb.mean((0, 1))
         self.grid = None
         self.analysis = None
-        if astro or v5:
+        self.evidence = None
+        self.channels = 15 if astro else 9
+        if astro or v5 or v6:
             self.grid = sky_grid(rgb, self.priors)
             self.centers = psf_centers(rgb, self.priors, self.grid)
-        if v5:
-            self.analysis = analyze(rgb, self.priors[2], self.centers, self.grid)
+        if v5 or v6:
+            fields = analyze(rgb, self.priors[2], self.centers, self.grid)
+            if v5:
+                self.analysis = fields
+                self.channels = 24
+            else:
+                # Only retain SNR, dust and coherence; headroom comes from RGB.
+                self.evidence = np.ascontiguousarray(fields[..., 5:8])
+                self.channels = 19
 
     def _sample(self, grid, y, x, h, w):
         # Evaluate in frame coordinates so tile and training boundaries never
@@ -131,8 +143,7 @@ class SceneInputs:
 
     def crop(self, rgb, y, x):
         h, w = rgb.shape[:2]
-        channels = 24 if self.analysis is not None else (9 if self.grid is None else 15)
-        patch = np.empty((h, w, channels), np.float32)
+        patch = np.empty((h, w, self.channels), np.float32)
         np.divide(rgb, np.iinfo(rgb.dtype).max, dtype=np.float32, out=patch[..., :3])
         for i, plane in enumerate(self.priors, 3):
             np.divide(plane[y:y+h, x:x+w], 65535, dtype=np.float32, out=patch[..., i])
@@ -152,13 +163,22 @@ class SceneInputs:
             del features
         if self.analysis is not None:
             fill_channels(patch, self._sample(self.analysis, y, x, h, w))
+        elif self.evidence is not None:
+            evidence = self._sample(self.evidence, y, x, h, w)
+            patch[..., 15:17] = evidence[..., :2]
+            np.max(patch[..., :3], axis=2, out=patch[..., 17])
+            np.subtract(1, patch[..., 17], out=patch[..., 17])
+            patch[..., 18] = evidence[..., 2]
         return patch
 
 
 class PngPair:
-    def __init__(self, path: Path, patch: int, training: bool, task: str = "full", *, style: bool = False):
-        if task not in ("full", "joint", "v5") and task not in EXPERTS:
+    def __init__(self, path: Path, patch: int, training: bool, task: str = "full", *,
+                 style: bool = False, grade: str = "A"):
+        if task not in ("full", "joint", "v5", "v6") and task not in EXPERTS:
             raise ValueError(f"unknown PNG task: {task}")
+        if task == "v6" and grade not in ("A", "B", "C"):
+            raise ValueError("v6 supervision grade must be A, B or C")
         self.field = png_field(path)
         self.inputs = read_rgb(path / "light.png")
         self.target = read_rgb(path / "truth.png")
@@ -175,13 +195,25 @@ class PngPair:
         self.coords = grid.reshape(-1, 2)
         self.mask = None
         self.scene = None
-        if task in ("joint", "v5"):
-            self.scene = SceneInputs(path / "light.png", self.inputs, v5=task == "v5")
-            # Only the first thumbnail is an input. The second supervises the curve.
+        self.sampler = None
+        if task in ("joint", "v5", "v6"):
+            self.scene = SceneInputs(path / "light.png", self.inputs, v5=task == "v5", v6=task == "v6")
+            # The reference thumbnail supervises tone; it is never a model input.
             thumbnail = frame_thumbnail if task == "v5" else tone_thumbnail
             self.thumbnails = (thumbnail(self.inputs), thumbnail(self.target))
             if task == "v5":
                 self.style = torch.tensor(style, dtype=torch.bool)
+            elif task == "v6":
+                self.thumbnails = (frame_thumbnail(self.inputs), *self.thumbnails)
+                if training and len(self.coords) > 1:
+                    self.sampler = CropSampler(self.coords, patch, self.scene.priors,
+                                               self.scene.centers, self.scene.evidence)
+                self.agreement = None
+                if grade == "B":
+                    size = self.scene.evidence.shape[1::-1]
+                    self.agreement = structural_confidence(self.inputs, self.target, self.scene.priors[2], size)
+                else:
+                    self.valid = torch.tensor(float(grade == "A"), dtype=torch.float32).expand(1, patch, patch)
         if task in EXPERTS:
             self.mask = load_masks(path / "light.png", rgb=self.inputs)[task]
             if training:
@@ -190,6 +222,8 @@ class PngPair:
             self.valid = torch.tensor(True).expand(1, patch, patch)
 
     def crop(self, pos: int, patch: int, rng: np.random.Generator | None):
+        if self.sampler is not None and rng is not None:
+            pos = self.sampler(pos, rng)
         y, x = self.coords[pos]
         region = np.s_[y:y + patch, x:x + patch]
         rotation, flip = (0, False) if rng is None else (rng.integers(4), rng.integers(2))
@@ -203,13 +237,21 @@ class PngPair:
             patch_rgb = self.scene.crop(self.inputs[region], y, x)
             source = torch.from_numpy(np.ascontiguousarray(augment(patch_rgb).transpose(2, 0, 1)))
             aux = self.thumbnails
-            if self.scene.analysis is not None:
-                box = frame_box(self.inputs, y, x, patch, patch, rotation=rotation, flip=flip)
+            if self.scene.analysis is not None or self.scene.evidence is not None:
                 if rotation:
                     aux = tuple(torch.rot90(t, int(rotation), (1, 2)) for t in aux)
                 if flip:
                     aux = tuple(t.flip(2) for t in aux)
+            if self.scene.analysis is not None:
+                box = frame_box(self.inputs, y, x, patch, patch, rotation=rotation, flip=flip)
                 aux = (*aux, box, self.style)
+            elif self.scene.evidence is not None:
+                if self.agreement is None:
+                    confidence = self.valid
+                else:
+                    weights = self.scene._sample(self.agreement, y, x, patch, patch)
+                    confidence = torch.from_numpy(np.ascontiguousarray(augment(weights)))[None]
+                aux = (*aux, confidence)
         else:
             mask = None if self.mask is None else augment(self.mask[region])
             source = _tensor(augment(self.inputs[region]), mask)

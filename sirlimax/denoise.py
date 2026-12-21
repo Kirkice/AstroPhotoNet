@@ -25,6 +25,9 @@ from .v5 import ARCHITECTURE as V5
 from .v5.model import AstroFusion
 from .v5.losses import objective, strengths_for
 from .v6.migration import load_v6
+from .v6 import ARCHITECTURE as V6
+from .v6.model import AstroBeauty
+from .v6.losses import objective as beauty_objective
 from .training import _save_checkpoint, get_device
 
 
@@ -35,6 +38,8 @@ def _architecture(task: str) -> str:
         return JOINT
     if task == "v5":
         return V5
+    if task == "v6":
+        return V6
     if task not in EXPERTS:
         raise ValueError(f"unknown train-png task: {task}")
     return EXPERT
@@ -77,14 +82,17 @@ def load_denoiser(path: Path, device: torch.device, task: str = "full") -> torch
 
 @torch.inference_mode()
 def predict_png(model, source_path: Path, device: torch.device, tile: int, halo: int, *, strengths=None):
-    if strengths is not None and not isinstance(model, AstroFusion):
-        raise ValueError("strength controls require V5")
+    if strengths is not None and not isinstance(model, (AstroFusion, AstroBeauty)):
+        raise ValueError("strength controls require V5 or V6")
     if not isinstance(model, (JointRestorer, AstroFusion)):
         return predict_tiled(model, read_finished(source_path), device, tile, halo)
     directory = source_path.resolve().parent
     if directory.name.strip().upper() in {"RGB", "SHO", "L", "NGC7000"} and png_band(directory) != model.band_mode:
         raise ValueError(f"{directory}: expected {model.band_mode} input for this checkpoint")
     rgb = read_rgb(source_path)
+    if isinstance(model, AstroBeauty):
+        from .v6.inference import predict
+        return predict(model, source_path, rgb, device, tile, halo, strengths)
     if isinstance(model, AstroFusion):
         from .v5.inference import predict
         return predict(model, source_path, rgb, device, tile, halo, strengths)
@@ -301,7 +309,7 @@ def _epoch(model, loader, device, args, epoch, optimizer=None):
         last_update = 0
         for step, (source, target, auxiliary) in enumerate(loader, 1):
             source, target = source.to(device), target.to(device)
-            accumulation = args.accumulate if args.task == "v5" else 1
+            accumulation = args.accumulate if args.task in ("v5", "v6") else 1
             if training and (step - 1) % accumulation == 0:
                 optimizer.zero_grad(set_to_none=True)
             if args.task == "v5":
@@ -318,12 +326,18 @@ def _epoch(model, loader, device, args, epoch, optimizer=None):
             with torch.autocast("cuda", dtype=torch.bfloat16, enabled=bf16):
                 if args.task == "v5":
                     prediction, proposal = model(source, scene, auxiliary[2], knobs)
+                elif args.task == "v6":
+                    frame, thumb, reference, confidence = (t.to(device) for t in auxiliary)
+                    prediction, mapped = model(source, frame=frame, thumb=thumb, return_tone=True)
                 elif args.task == "joint":
                     prediction, proposal = model(source, controls=controls, return_proposal=True)
                 else:
                     prediction = model(source).float()
             if args.task == "v5":
                 terms = objective(source, target, prediction, proposal, auxiliary, scene, knobs, args, style_only)
+                diff = prediction - target
+            elif args.task == "v6":
+                terms = beauty_objective(source, target, prediction, confidence, mapped, reference, args)
                 diff = prediction - target
             elif expert:
                 terms = _expert_loss(prediction, source, target, args)
@@ -392,11 +406,15 @@ def _initialize_v5(model, path, width, val_fields):
             or state.get("settings", {}).get("band_mode") != "RGB"):
         raise ValueError("init_from requires a matching-width V4 or V5 RGB checkpoint")
     settings = state["settings"]
+    model.initialize(state)
+    return _ancestry(settings, val_fields)
+
+
+def _ancestry(settings, val_fields):
     seen = sorted(set(settings["train"] + settings.get("ancestor_train", [])))
     overlap = {png_field(Path(p.replace("\\", "/"))) for p in seen} & set(val_fields)
     if overlap:
         raise ValueError(f"init_from trained on validation fields: {', '.join(sorted(overlap))}")
-    model.initialize(state)
     return seen, sorted(set(settings["val"] + settings.get("ancestor_val", [])))
 
 
@@ -417,18 +435,24 @@ def train_png(args) -> None:
     settings = dict(train=[str(p.resolve()) for p in args.train], val=[str(p.resolve()) for p in args.val],
                     width=width, patch=args.patch, val_patches=args.val_patches, seed=args.seed,
                     chroma_weight=args.chroma_weight, star_weight=args.star_weight)
-    if args.task in ("joint", "v5"):
+    if args.task in ("joint", "v5", "v6"):
         settings.update(low_freq_weight=args.low_freq_weight, wavelet_weight=args.wavelet_weight, tone_weight=args.tone_weight,
                         band_mode=png_band(args.train[0]))
         if previous and previous["architecture"] in (LEGACY_JOINT, ASTRO_JOINT):
             previous["settings"]["wavelet_weight"] = args.wavelet_weight
-        if previous and previous["architecture"] not in (JOINT, V5):
+        if previous and previous["architecture"] not in (JOINT, V5, V6):
             previous["settings"]["tone_weight"] = args.tone_weight
     style = set()
     if args.task == "v5":
         style = {p.resolve() for p in args.style_pairs}
+        settings["style_pairs"] = sorted(map(str, style))
+    if args.task == "v6":
+        if previous and ("optimizer" not in previous or "history" not in previous):
+            raise ValueError("use --init-from, not --resume, for V6 inference weights")
+        settings.update(grades=args.grades, disable=sorted(set(args.disable)))
+    if args.task in ("v5", "v6"):
         settings.update(stage=args.stage, accumulate=args.accumulate, batch=args.batch, steps=args.steps,
-                        style_pairs=sorted(map(str, style)), ancestor_train=[], ancestor_val=[])
+                        ancestor_train=[], ancestor_val=[])
         if previous:
             for key in ("ancestor_train", "ancestor_val"):
                 settings[key] = previous["settings"][key]
@@ -441,19 +465,44 @@ def train_png(args) -> None:
     device = get_device(args.device)
     print(f"PNG {args.task} training on {device}: train={train_fields}, validation={val_fields}", file=sys.stderr, flush=True)
     torch.manual_seed(args.seed)
-    model = _restorer(width, architecture)
+    if args.task == "v6":
+        if previous:
+            model = AstroBeauty(width)
+        else:
+            model = load_v6(args.init_from)
+            if model.width != width:
+                raise ValueError("init_from requires a matching V6 width")
+            settings["ancestor_train"], settings["ancestor_val"] = _ancestry(model.png_settings, val_fields)
+        model.disabled = frozenset(args.disable)
+    else:
+        model = _restorer(width, architecture)
     if args.task == "v5":
         if args.init_from and not previous:
             settings["ancestor_train"], settings["ancestor_val"] = _initialize_v5(
                 model, args.init_from, width, val_fields)
         model.set_stage(args.stage)
     model.to(device)
-    fit = [PngPair(p, args.patch, True, task=args.task, style=p.resolve() in style) for p in args.train]
-    holdout = [PngPair(p, args.patch, False, task=args.task, style=p.resolve() in style) for p in args.val]
+    def pairs(paths, training):
+        return [PngPair(p, args.patch, training, task=args.task, style=p.resolve() in style,
+                        grade=args.grades[str(p.resolve())] if args.task == "v6" else "A") for p in paths]
+
+    fit = pairs(args.train, True)
+    holdout = pairs(args.val, False)
     crops = Patches(fit, args.patch, args.steps * args.batch, args.seed, True)
     training = DataLoader(crops, batch_size=args.batch)
     validation = DataLoader(Patches(holdout, args.patch, args.val_patches, args.seed, False), batch_size=args.batch)
-    optimizer = torch.optim.AdamW((p for p in model.parameters() if p.requires_grad), lr=args.lr)
+    if args.task == "v6":
+        backbone = set(model.backbone())
+        groups = [dict(params=[p for p in model.parameters() if p not in backbone])]
+        if args.stage == "adapter":
+            for p in backbone:
+                p.requires_grad_(False)
+        else:
+            ratio = 1 / 3 if args.stage == "joint" else 0.3
+            groups.append(dict(params=list(model.backbone()), lr=args.lr * ratio, lr_ratio=ratio))
+        optimizer = torch.optim.AdamW(groups, lr=args.lr)
+    else:
+        optimizer = torch.optim.AdamW((p for p in model.parameters() if p.requires_grad), lr=args.lr)
     history = []
     if previous:
         if args.task == "joint" and previous["architecture"] != JOINT:
@@ -469,7 +518,7 @@ def train_png(args) -> None:
         optimizer.load_state_dict(previous["optimizer"])
         if args.override_lr:
             for group in optimizer.param_groups:
-                group["lr"] = args.lr
+                group["lr"] = args.lr * group.get("lr_ratio", 1)
         history = previous["history"]
         del previous
     # Retain epoch numbering and AdamW state from older joint checkpoints,

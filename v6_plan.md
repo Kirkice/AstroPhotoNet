@@ -12,13 +12,13 @@
 | 4 · 工作台 | 训练参数、预览、批量导出与盲评 | 同步缩放、平移，随机交换 A/B 并记录偏好 |
 | 5 · 发布 | 联合训练、独立天区盲评、模型与报告 | 达到发布门槛才替换 V4 默认推荐 |
 
-前两步不需要训练。第三至第五步是后续计划，不代表已有 V6 审美权重或工作台功能。
+前两步不需要训练。第三步可通过命令行训练和推理；第四、五步的工作台、正式训练和独立盲评尚未完成。模型是否优于 V4 需在训练后验证。
 
 ## 1. V6.0：固定画质基线
 
 复用 V4 的 15 通道输入、NAF-UNet、背景/星云/恒星三专家、五层小波、FrameTone 与 Asinh。拼接分块残差后只计算一次全图低频场，继续使用 V4 的有界细节合成。使用同一张图、同一设备和相同 `--tile`、`--halo` 比较 `joint` 与 `v6`；不要把不同裁块配置引起的边界差异归为迁移误差。
 
-`denoise --task v6` 可直接读取 V4，也可先生成架构标识为 `astrobeauty-naf-unet-v6` 的独立推理检查点。迁移不是续训，不覆盖原权重，也不需要重新提取训练图。暂不使用 `train-png --task v6`。
+`denoise --task v6` 可直接读取 V4、旧版 `astrobeauty-naf-unet-v6` 或新架构 `astrobeauty-naf-unet-v6.4`。迁移只生成独立推理检查点，不覆盖原权重，也不继承优化器。新权重严格校验所有分支。
 
 ```bash
 python -m sirlimax migrate-v6 --source models/joint-asinh-v4-191.pt --output output/v6-base.pt
@@ -51,6 +51,29 @@ python -m sirlimax denoise --task v6 --checkpoint models/joint-asinh-v4-191.pt -
 5. 用已知高清图退化后回测，并在真实 PNG 上比较 Bicubic、Lanczos、AstroSR、V4 + Lanczos、V4 + AstroSR。固定输出倍率与观察窗口，重点看暗尘细丝、亮星黑圈、背景噪声及分块边界。单帧放大增加显示采样密度，不等于恢复同倍率的光学分辨率。更高迭代上限也不保证更好看。
 
 ## 3. 审美网络：逐项验证
+
+### 训练与分级
+
+`configs/v6_adapter.toml` 复用 `rgb.toml`，保留 M78 验证、M45 和 LBN777 留出。默认将 Seestar 精修对按 B 级处理，其他配对按 A 级处理；这是按来源设置的初始策略，不是逐张人工打分。所有路径相对配置文件，命令行传入的路径相对当前目录。
+
+| 配置 | 监督方式 |
+|---|---|
+| 未列出（A） | 全部审美损失 |
+| `grade_b` | 用星点抑制后的局部梯度一致性加权，参考图只参与监督 |
+| `grade_c` | 只比较块平均颜色及全图色调 |
+| `exclude`（D） | 从训练或验证中排除，不加载图像 |
+
+同一对只允许列一次。训练 `--stage adapter` 冻结 V4；`joint`、`finetune` 的主干学习率分别为 `--lr` 的 1/3 和 0.3。接续联合微调后可运行：
+
+```bash
+python -m sirlimax train-png --config configs/v6_adapter.toml --stage finetune --init-from runs/v6-joint/best.pt --run runs/v6-finetune --lr 0.00001 --epochs 15
+```
+
+### 推理与消融
+
+`--preset natural` 是完整学习效果，`cinematic`、`vivid`、`detail` 和 `custom` 为强度组合，不是不同训练模型。用 `--overall`、`--background`、`--denoise`、`--nebula`、`--contrast`、`--color`、`--shrink`、`--star-color` 分别覆盖预设，范围 0–1。整体为零时直接返回原尺寸输入，再按需独立执行超分。`--shrink` 控制学习到的星像轮廓、亮度和光晕修正幅度，不代表固定缩小百分比。
+
+训练和推理都能用 `--disable priors scene wavelet contrast grade stars` 中的一个或多个名称关闭对应增量：额外先验投影、场景调制与路由、自适应小波、局部对比、调色、恒星处理。训练禁用项保存在检查点中；推理可追加关闭。仅比较训练策略时用 `joint` 阶段禁用全部增量。不要把微调后的主干当作原始 V4 权重。
 
 - **V6.1 数据与损失**：按结构对应度将精修对分为完整监督、区域加权、仅色调监督、排除四类。星点大小和色彩变化不单独降级。裁块按主体 35%、暗尘与边界 25%、背景 20%、密集星场 10%、随机 10% 起步。先只改训练策略；再用零初始化投影加入 SNR、结构一致性、暗尘置信度和高光余量，扩展至 19 通道。
 - **损失起点**：Charbonnier 1、MS-SSIM 0.5、色彩 0.6、全局色调 0.3、低频 0.5、小波 0.25、局部对比 0.3、背景渐变 0.4、背景彩噪 0.25、星像审美 0.15。先校准量级，不用原图 FWHM 硬约束。背景平滑仅用于可信天空。

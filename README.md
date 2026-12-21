@@ -34,9 +34,9 @@ python -m sirlimax denoise --task joint --checkpoint models/joint-asinh-v4-191.p
 
 检查点保留 AdamW 状态、训练历史和原实验的绝对数据路径。推理不依赖这些路径；`train-png --resume` 会校验路径和训练配置。效果与限制见 [V4 与 V3 的实测对比](#v4-与-v3-的实测对比)。
 
-## V6 兼容推理与 AstroSR 离线放大
+## AstroBeauty V6 审美微调与 AstroSR 离线放大
 
-`v6` 目前继承 V4 的画质，不是重新训练的模型。可直接使用 V4 权重。AstroSR 也能单独放大 8/16 位 RGB PNG，无需检查点，输出 16 位 PNG。
+`v6` 可从 V4 或先前迁移的 V6.0 RGB 权重起步。新增分支的初始修正为零；使用默认参数和相同裁块配置时，未训练的 V6 仍输出 V4 画质。仓库没有发布训练完成的 V6 审美权重。AstroSR 可独立放大 8/16 位 RGB PNG，无需检查点，输出 16 位 PNG。
 
 ```bash
 python -m sirlimax superres --source light.png --scale 2 --quality pro --output output/sr.png
@@ -44,6 +44,16 @@ python -m sirlimax denoise --task v6 --checkpoint models/joint-asinh-v4-191.pt -
 ```
 
 `joint`、`v5` 同样支持 `--upscale`；不指定时保留原尺寸。[实现计划、迁移命令与质量预设](v6_plan.md)。
+
+准备好 `configs/rgb.toml` 中的 `light.png`、`truth.png` 后，使用命令行训练。以下命令依次训练新分支、联合微调、推理；请按需分别执行。
+
+```bash
+python -m sirlimax train-png --config configs/v6_adapter.toml
+python -m sirlimax train-png --config configs/v6_adapter.toml --stage joint --init-from runs/v6-adapter/best.pt --run runs/v6-joint --lr 0.00003 --epochs 30
+python -m sirlimax denoise --task v6 --checkpoint runs/v6-joint/best.pt --source light.png --preset vivid --shrink 0.6 --star-color 0.8 --output output/v6.png
+```
+
+续训用同阶段、相同数据配置和 `--resume runs/v6-adapter/last.pt`；跨阶段使用 `--init-from` 和新目录，不继承优化器和验证排名。详见 [V6 训练分级和推理控制](v6_plan.md#3-审美网络逐项验证)。
 
 ## AstroFusion V5（实验性，需自行训练）
 

@@ -7,7 +7,7 @@ import torch
 from ..joint import JOINT
 from ..masks import MASK_VERSION
 from ..model import PNG_PREPROCESSING
-from . import ARCHITECTURE
+from . import ARCHITECTURE, BASELINE
 from .model import AstroBeauty
 
 
@@ -16,7 +16,7 @@ def load_v6(path: Path, *, v4_only: bool = False) -> AstroBeauty:
     if not isinstance(state, dict):
         raise ValueError("expected a PNG checkpoint dictionary")
     signature = state.get("task"), state.get("architecture")
-    if signature != ("joint", JOINT) and (v4_only or signature != ("v6", ARCHITECTURE)):
+    if signature != ("joint", JOINT) and (v4_only or signature not in (("v6", BASELINE), ("v6", ARCHITECTURE))):
         expected = "joint V4" if v4_only else "joint V4 or AstroBeauty V6"
         raise ValueError(f"checkpoint task and architecture must match {expected}")
     if state.get("preprocessing") != PNG_PREPROCESSING or state.get("mask_version") != MASK_VERSION:
@@ -31,14 +31,24 @@ def load_v6(path: Path, *, v4_only: bool = False) -> AstroBeauty:
     if not isinstance(weights, dict):
         raise ValueError("expected checkpoint weights")
 
-    # Bind the saved tensors directly, without initializing a second set of weights.
-    with torch.device("meta"):
+    if signature[1] == ARCHITECTURE:
+        with torch.device("meta"):
+            model = AstroBeauty(width)
+    else:
+        # V6.0 contained exactly the V4 parameters. Only the new branches
+        # may be absent; a damaged native V6.4 file must never be upgraded.
         model = AstroBeauty(width)
+        adapters = {k: v for k, v in model.state_dict().items()
+                    if k.startswith(("priors.", "scene.", "details."))}
+        if adapters.keys() & weights.keys():
+            raise ValueError("unexpected V6 adapter in baseline checkpoint")
+        weights = {**weights, **adapters}
     try:
         model.load_state_dict(weights, strict=True, assign=True)
     except RuntimeError as exc:
         raise ValueError(f"incompatible AstroBeauty weights: {exc}") from exc
     model.png_settings = settings
+    model.disabled = frozenset(settings.get("disable", ()))
     model.band_mode = settings["band_mode"]
     return model.float()
 

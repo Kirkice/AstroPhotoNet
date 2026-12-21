@@ -1,3 +1,4 @@
+import argparse
 import tempfile
 import unittest
 from pathlib import Path
@@ -5,12 +6,14 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from sirlimax.denoise import load_denoiser, predict_png
+from sirlimax.denoise import load_denoiser, predict_png, train_png
 from sirlimax.images import write_cv
 from sirlimax.joint import JOINT, WAVELET_JOINT, JointRestorer
 from sirlimax.masks import MASK_VERSION
 from sirlimax.model import PNG_PREPROCESSING
-from sirlimax.v6 import ARCHITECTURE
+from sirlimax.train_config import resolve_training_args
+from sirlimax.v6 import ARCHITECTURE, BASELINE
+from sirlimax.v6.controls import BRANCHES, PRESETS, Strengths
 from sirlimax.v6.migration import migrate
 
 
@@ -45,13 +48,18 @@ class AstroBeautyTests(unittest.TestCase):
         x = torch.rand((1, 15, 24, 32), generator=torch.Generator().manual_seed(4))
         expected = v4(x)
         self.assertGreater((expected - x[:, :3]).abs().max().item(), 1e-3)
-        for path in (self.source, self.output):
+        legacy = self.root / 'v6-base.pt'
+        torch.save({**self.state, 'task': 'v6', 'architecture': BASELINE}, legacy)
+        expanded = torch.cat((x, torch.rand_like(x[:, :4])), 1)
+        for path in (self.source, self.output, legacy):
             with self.subTest(path=path):
                 model = load_denoiser(path, self.cpu, 'v6')
                 self.assertEqual(model.architecture, ARCHITECTURE)
                 self.assertEqual(model.png_settings, self.state['settings'])
-                torch.testing.assert_close(model.state_dict(), self.state['weights'], atol=0, rtol=0)
-                torch.testing.assert_close(model(x), expected, atol=0, rtol=0)
+                current = model.state_dict()
+                for key, value in self.state['weights'].items():
+                    torch.testing.assert_close(current[key], value, atol=0, rtol=0)
+                torch.testing.assert_close(model(expanded), expected, atol=0, rtol=0)
 
     def test_odd_rgb_frames_match_v4_with_one_or_multiple_tiles(self):
         migrate(self.source, self.output)
@@ -92,6 +100,73 @@ class AstroBeautyTests(unittest.TestCase):
                 self.assertFalse(self.output.exists())
                 with self.assertRaisesRegex(ValueError, error):
                     load_denoiser(self.source, self.cpu, 'v6')
+
+    def test_native_checkpoint_requires_all_new_weights(self):
+        migrate(self.source, self.output)
+        state = torch.load(self.output, weights_only=True)
+        del state['weights']['priors.weight']
+        torch.save(state, self.output)
+        with self.assertRaisesRegex(ValueError, 'priors.weight'):
+            load_denoiser(self.output, self.cpu, 'v6')
+
+    @torch.no_grad()
+    def test_controls_and_ablation_on_nonzero_adapters(self):
+        model = load_denoiser(self.source, self.cpu, 'v6')
+        x = torch.rand((1, 19, 32, 48), generator=torch.Generator().manual_seed(51))
+        base = model(x)
+        model.details.bias.fill_(0.7)
+        model.scene.grade.bias[2] = 0.5
+        model.scene.routing.bias[0] = 1.0
+        model.priors.weight.fill_(0.02)
+        adjusted = model(x)
+        for knob in Strengths._fields:
+            with self.subTest(knob=knob):
+                changed = model(x, knobs=Strengths()._replace(**{knob: 0.}))
+                self.assertGreater((adjusted - changed).abs().max().item(), 1e-6)
+        model.disabled = frozenset(BRANCHES)
+        torch.testing.assert_close(model(x), base, atol=0, rtol=0)
+        path = self.root / 'input.png'
+        src = np.random.default_rng(8).integers(0, 65536, (37, 41, 3), dtype=np.uint16)
+        write_cv(path, src)
+        raw = predict_png(model, path, self.cpu, 64, 8, strengths=(0.,) * 8)
+        np.testing.assert_array_equal(np.rint(raw * 65535), src[..., ::-1])
+        with self.assertRaisesRegex(ValueError, 'eight strengths'):
+            predict_png(model, path, self.cpu, 64, 8, strengths=(1.,) * 7 + (-1.,))
+
+    def test_grade_exclusion_resume_and_joint_transfer(self):
+        a, b, c, d = (self.root / n for n in 'abcd')
+        for i, path in enumerate((a, b, c)):
+            path.mkdir()
+            src = np.random.default_rng(i).integers(10, 150, (39, 45, 3), dtype=np.uint8)
+            write_cv(path / 'light.png', src)
+            write_cv(path / 'truth.png', src + 20)
+        run = self.root / 'adapter'
+        options = dict(png=True, task='v6', train=[a, b, d], val=[c], run=run, grade_b=[b],
+                       exclude=[d], grade_c=[c], init_from=self.source, device='cpu', width=4,
+                       steps=1, epochs=1, patch=32, batch=2, val_patches=1)
+        def args(**changes):
+            return resolve_training_args(argparse.Namespace(**{**options, **changes}))
+
+        with self.assertRaisesRegex(ValueError, 'unique pair'):
+            args(grade_b=[b, c])
+        with self.assertRaisesRegex(ValueError, 'validation fields'):
+            train_png(args(val=[self.root / 'M45'], grade_c=[]))
+        train_png(args())
+        state = torch.load(run / 'last.pt', weights_only=True)
+        self.assertNotIn(str(d), state['settings']['train'])
+        for key, value in self.state['weights'].items():
+            torch.testing.assert_close(state['weights'][key], value, atol=0, rtol=0)
+        self.assertGreater(state['weights']['priors.weight'].abs().max().item(), 0)
+        self.assertEqual(state['metrics']['val_ms_ssim'], 0.)
+        train_png(args(init_from=None, resume=run / 'last.pt'))
+        self.assertEqual(torch.load(run / 'last.pt', weights_only=True)['epoch'], 2)
+        joint = self.root / 'joint'
+        train_png(args(run=joint, stage='joint', init_from=run / 'last.pt'))
+        trained = load_denoiser(joint / 'best.pt', self.cpu, 'v6')
+        self.assertFalse(torch.equal(trained.stem[0].weight, self.state['weights']['stem.0.weight']))
+        for controls in PRESETS.values():
+            image = predict_png(trained, a / 'light.png', self.cpu, 64, 8, strengths=controls)
+            self.assertTrue(np.isfinite(image).all() and image.min() >= 0 and image.max() <= 1)
 
     def test_migration_is_one_way_and_cannot_overwrite_the_original(self):
         with self.assertRaisesRegex(ValueError, 'overwrite'):

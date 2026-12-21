@@ -1,3 +1,4 @@
 """AstroBeauty for stretched RGB images."""
 
-ARCHITECTURE = "astrobeauty-naf-unet-v6"
+BASELINE = "astrobeauty-naf-unet-v6"
+ARCHITECTURE = "astrobeauty-naf-unet-v6.4"

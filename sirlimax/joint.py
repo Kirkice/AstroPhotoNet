@@ -24,7 +24,7 @@ def _tone_grid(delta):
     return grid
 
 
-def _project(rgb, delta, grid):
+def _project(rgb, delta, grid, denoise=1.):
     # The fourth plane is a signed luminance detail change, not a tone estimate.
     detail = delta[:, 3:4] if delta.size(1) == 4 else 0
     delta = delta[:, :3]
@@ -40,7 +40,10 @@ def _project(rgb, delta, grid):
 
     # Constrain detail by evidence in the source, not by the learned mask boundary.
     limit = 0.001 + 0.65 * highpass(rgb).abs()
-    return tone + limit * torch.tanh(highpass(delta) / limit) + detail
+    high = limit * torch.tanh(highpass(delta) / limit)
+    if denoise != 1:
+        high = high * denoise
+    return tone + high + detail
 
 
 def _render(rgb, correction):
@@ -49,13 +52,11 @@ def _render(rgb, correction):
     return torch.lerp(rgb, bounded, 0.9).clamp(0, 1)
 
 
-@torch.inference_mode()
-def render_frame(source: np.ndarray, delta: np.ndarray, device: torch.device, *, controls=None) -> np.ndarray:
+def _project_stripes(source, delta, device, denoise=1.):
     """Build one tone grid after stitching the raw residuals. Bound GPU memory by rows."""
     residual = torch.from_numpy(delta).permute(2, 0, 1)[None]
     grid = _tone_grid(residual[:, :3]).to(device)
     h, w = source.shape[:2]
-    result = np.empty((h, w, 3), dtype=np.float32)
     maximum = np.iinfo(source.dtype).max
     # Align stripes to grid cells and include a cell for interpolation and the 5x5 filter.
     rows = max(1, 1024 * 1024 // (w * _STEP)) * _STEP
@@ -64,10 +65,17 @@ def render_frame(source: np.ndarray, delta: np.ndarray, device: torch.device, *,
         rgb = np.divide(source[start:end], maximum, dtype=np.float32, order="C")
         rgb = torch.from_numpy(rgb).permute(2, 0, 1)[None].to(device)
         section = grid[:, :, start // _STEP:(end + _STEP - 1) // _STEP]
-        correction = _project(rgb, residual[:, :, start:end].to(device), section)
+        correction = _project(rgb, residual[:, :, start:end].to(device), section, denoise)
+        core = slice(y - start, y - start + rows)
+        yield slice(y, min(h, y + rows)), rgb[:, :, core], correction[:, :, core]
+
+
+@torch.inference_mode()
+def render_frame(source: np.ndarray, delta: np.ndarray, device: torch.device, *, controls=None) -> np.ndarray:
+    result = np.empty(source.shape, dtype=np.float32)
+    for rows, rgb, correction in _project_stripes(source, delta, device):
         base = rgb if controls is None else apply_tone(rgb, controls)
-        pixels = _render(base, correction)[0, :, y-start:y-start+rows]
-        result[y:y+rows] = pixels.permute(1, 2, 0).cpu().numpy()
+        result[rows] = _render(base, correction)[0].permute(1, 2, 0).cpu().numpy()
     return result
 
 
@@ -116,6 +124,11 @@ def _zero_head(width: int) -> nn.Conv2d:
     return head
 
 
+def _modulate(features, film):
+    gain, bias = film.chunk(2, dim=1)
+    return features * (1 + gain) + bias
+
+
 class JointRestorer(nn.Module):
     """Joint RGB restoration with optional astronomy priors and wavelet gains."""
 
@@ -144,22 +157,41 @@ class JointRestorer(nn.Module):
         self.wavelet = WaveletGains(width) if architecture in (WAVELET_JOINT, JOINT) else None
         self.tone = FrameTone() if architecture == JOINT else None
 
-    def correction(self, x: torch.Tensor) -> torch.Tensor:
+    def _features(self, x, extra=None, film=None):
         full = self.stem(x[:, :6])
         if self.astro is not None:
-            full = full + self.astro(x[:, 9:])
+            full = full + self.astro(x[:, 9:15])
+        if extra is not None:
+            full = full + extra
         half = self.half_res(full)
         quarter = self.quarter_res(half) + self.context(x[:, 6:9])
+        if film is not None:
+            enc, mid, dec = film.split([2 * t * full.size(1) for t in (3, 4, 3)], dim=1)
+            quarter = _modulate(quarter, enc)
         features = self.bottleneck(quarter)
-        for up, skip in zip(self.up, (quarter, half, full)):
-            features = up(features, skip)
+        if film is not None:
+            features = _modulate(features, mid)
+        features = self.up[0](features, quarter)
+        if film is not None:
+            features = _modulate(features, dec)
+        return self.up[2](self.up[1](features, half), full)
 
+    def _mixture(self, features, x, routing=None, levels=None):
         # Keep routing and the final small RGB corrections in FP32 under autocast.
         # A little prior mass lets the gate recover even from a zero-valued mask.
         prior_logits = (x[:, 3:6].float() + 0.01).log()
-        weights = (prior_logits + self.gate(features).float()).softmax(dim=1)
+        logits = prior_logits + self.gate(features).float()
+        if routing is not None:
+            logits = logits + routing
+        weights = logits.softmax(dim=1)
+        if levels is not None:
+            weights = weights * weights.new_tensor(levels)[None, :, None, None]
         deltas = torch.stack([expert(features) for expert in self.experts], dim=1).float()
-        delta = (weights.unsqueeze(2) * deltas).sum(dim=1)
+        return (weights.unsqueeze(2) * deltas).sum(dim=1)
+
+    def correction(self, x: torch.Tensor) -> torch.Tensor:
+        features = self._features(x)
+        delta = self._mixture(features, x)
         if self.wavelet is None:
             return delta
         return torch.cat((delta, self.wavelet(features, x[:, :3].float())), dim=1)
