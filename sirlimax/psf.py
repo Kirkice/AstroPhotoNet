@@ -75,14 +75,33 @@ def psf_centers(rgb: np.ndarray, priors: tuple, grid: np.ndarray) -> np.ndarray:
 def _aperture(width, device):
     offsets = (_Y + 3) * width + (_X + 3)
     order = np.concatenate((offsets[_CORE], offsets[~_CORE]))
-    return torch.as_tensor(order, device=device), torch.as_tensor(_BASIS, device=device)
+    return torch.as_tensor(order, device=device)
 
 
-def _profile(rgb, indices, basis):
-    luma = sum(weight * rgb[:, i] for i, weight in enumerate(LUMA))
-    patch = luma.flatten(1).gather(1, indices.flatten(1)).view_as(indices)
-    signal = patch[..., :25] - patch[..., 25:].mean(-1, keepdim=True)
-    # Signed aperture flux still gives a recovery gradient for a vanished star.
+@lru_cache
+def _basis(device):
+    return torch.as_tensor(_BASIS, device=device)
+
+
+def aperture_signals(light, reference, centers):
+    """Sample signed 5×5 luminance above a local sky ring at source PSF centers."""
+    width = light.shape[-1]
+    # At most one center per 7x7 block, even after augmentation. Fixed slots
+    # avoid a synchronizing nonzero() or extracting every overlapping patch.
+    weights, pos = F.max_pool2d(centers[..., 3:-3, 3:-3], 7, ceil_mode=True, return_indices=True)
+    pos = pos.flatten(1)
+    # Convert the valid-center index to the aperture's top left in the full crop.
+    indices = (pos + 6 * (pos // (width - 6))).unsqueeze(-1) + _aperture(width, light.device)
+
+    def sample(y):
+        patch = y.flatten(1).gather(1, indices.flatten(1)).view_as(indices)
+        # Keep the sign for a recovery gradient even when the star has vanished.
+        return patch[..., :25] - patch[..., 25:].mean(-1, keepdim=True)
+
+    return weights.flatten(1), sample(light), sample(reference)
+
+
+def _profile(signal, basis):
     # Only positive light can contribute to the centroid and shape.
     mass, x, y, xx, yy, xy = (signal.relu() @ basis).unbind(-1)
     scale = mass.clamp_min(0.05)
@@ -91,24 +110,25 @@ def _profile(rgb, indices, basis):
     trace = (xx + yy).clamp_min(0.01)
     fwhm = 2.355 * (0.5 * trace).sqrt()
     # Two ellipticity components retain orientation, including diagonal trails.
-    return signal.mean(-1), mass, x, y, fwhm, (xx - yy) / trace, 2 * xy / trace
+    return mass, x, y, fwhm, (xx - yy) / trace, 2 * xy / trace
 
 
-def psf_loss(prediction: torch.Tensor, target: torch.Tensor, centers: torch.Tensor) -> torch.Tensor:
-    """Per-crop profile error at psf_centers locations with complete rings."""
-    width = prediction.shape[-1]
-    # At most one center per 7x7 block, even after augmentation. Fixed slots
-    # avoid a synchronizing nonzero() or extracting every overlapping patch.
-    weights, pos = F.max_pool2d(centers[..., 3:-3, 3:-3], 7, ceil_mode=True, return_indices=True)
-    weights, pos = weights.flatten(1), pos.flatten(1)
-    offsets, basis = _aperture(width, prediction.device)
-    # Convert the valid-center index to the aperture's top left in the full crop.
-    indices = (pos + 6 * (pos // (width - 6))).unsqueeze(-1) + offsets
-    flux, mass, x, y, width_p, e1, e2 = _profile(prediction, indices, basis)
-    ref, light, cx, cy, width_t, r1, r2 = _profile(target, indices, basis)
+def psf_geometry(signal, reference):
+    """Scaled per-aperture error in centroid, FWHM and both ellipticity axes."""
+    basis = _basis(signal.device)
+    mass, x, y, width_p, e1, e2 = _profile(signal, basis)
+    light, cx, cy, width_t, r1, r2 = _profile(reference, basis)
     # Limit unstable shape gradients near zero flux without rewarding dimming.
     reliability = (torch.minimum(mass.detach(), light) / 0.25).clamp_max(1)
     geometry = (x - cx).abs() + (y - cy).abs() + (width_p - width_t).abs()
     geometry = geometry + (e1 - r1).abs() + (e2 - r2).abs()
-    error = (flux - ref).abs() + 0.01 * reliability * geometry
+    return 0.01 * reliability * geometry
+
+
+def psf_loss(prediction: torch.Tensor, target: torch.Tensor, centers: torch.Tensor) -> torch.Tensor:
+    """Per-crop profile error at psf_centers locations with complete rings."""
+    light, reference = (sum(weight * rgb[:, i] for i, weight in enumerate(LUMA))
+                        for rgb in (prediction, target))
+    weights, signal, ref = aperture_signals(light, reference, centers)
+    error = (signal.mean(-1) - ref.mean(-1)).abs() + psf_geometry(signal, ref)
     return (weights * error).sum(1) / weights.sum(1).clamp_min(1)

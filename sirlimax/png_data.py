@@ -242,8 +242,8 @@ class PngPair:
                     aux = tuple(torch.rot90(t, int(rotation), (1, 2)) for t in aux)
                 if flip:
                     aux = tuple(t.flip(2) for t in aux)
-            if self.scene.analysis is not None:
                 box = frame_box(self.inputs, y, x, patch, patch, rotation=rotation, flip=flip)
+            if self.scene.analysis is not None:
                 aux = (*aux, box, self.style)
             elif self.scene.evidence is not None:
                 if self.agreement is None:
@@ -251,7 +251,7 @@ class PngPair:
                 else:
                     weights = self.scene._sample(self.agreement, y, x, patch, patch)
                     confidence = torch.from_numpy(np.ascontiguousarray(augment(weights)))[None]
-                aux = (*aux, confidence)
+                aux = (*aux, confidence, box)
         else:
             mask = None if self.mask is None else augment(self.mask[region])
             source = _tensor(augment(self.inputs[region]), mask)

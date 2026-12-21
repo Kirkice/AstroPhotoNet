@@ -21,14 +21,18 @@ const tasks = {
   full: { label: '整图降噪', hint: '整图重建，兼顾色彩和星点' },
   joint: { label: 'Joint 三专家联合降噪', hint: '背景、星云和星点专家联合训练，逐像素融合' },
   v5: { label: 'AstroFusion V5', hint: 'RGB · 四专家融合与恒星保护，分阶段学习信号恢复和调色' },
+  v6: { label: 'AstroBeauty V6', hint: 'RGB · 从 V4 或 V6 权重起步，按参考图等级学习细节与色彩' },
   sky: { label: 'SkyClean 背景净化', hint: '背景蒙版 · 抑制亮度与彩色噪声', strength: 0.8 },
   nebula: { label: 'NebulaRestore 星云修复', hint: '星云蒙版 · 保留多尺度结构与细节', strength: 0.6 },
   stars: { label: 'StarRestore 星点保护', hint: '星点蒙版 · 保护通量、星色与位置', strength: 0.25 },
 };
-const stages = { restore: '信号恢复', style: '风格学习', joint: '联合微调' };
-const taskLabel = (options) => options.task === 'v5' ? `AstroFusion V5 · ${stages[options.stage]}` : tasks[options.task].label;
+const stages = {
+  v5: { restore: '信号恢复', style: '风格学习', joint: '联合微调' },
+  v6: { adapter: '适配器 · 冻结主干', decoder: '仅末级解码器', decoder2: '末两级解码器', joint: '联合训练', finetune: '精细微调' },
+};
+const taskLabel = ({ task, stage }) => tasks[task].label + (stages[task] ? ` · ${stages[task][stage]}` : '');
+const v6Options = $('v6Options');
 const jointShape = { width: 32, patch: 512, batch: 1 };
-let previousShape;
 const roles = { train: '训练', val: '验证', off: '不使用' };
 const phases = {
   running: '训练中',
@@ -42,6 +46,9 @@ const form = $('form');
 let catalog,
   split,
   stylePairs,
+  grades,
+  profiles,
+  activeProfile,
   state,
   selection = '',
   filter = 'all',
@@ -103,6 +110,12 @@ const targets = {
 };
 $('manage').onclick = $('styleSummary').onclick = () => $('library').showModal();
 $('confirmPairs').onclick = $('library').querySelector('.close').onclick = () => $('library').close();
+$('openV6').onclick = () => $('v6Panel').showModal();
+$('v6Panel').querySelector('.close').onclick = () => $('v6Panel').close();
+$('v6Panel').onclose = () => update();
+v6Options.elements.ema_decay.oninput = function () {
+  this.setCustomValidity(this.valueAsNumber >= 1 ? 'EMA 衰减必须小于 1' : '');
+};
 
 const layerGroups = [
   [['stars', '星点'], ['star_mask', '星点蒙版']],
@@ -382,6 +395,17 @@ function gallery() {
       };
       label.prepend(input);
       body.append(label);
+      const grade = el('select', null, 'gradePair');
+      grade.setAttribute('aria-label', id + ' · 监督等级');
+      grade.add(new Option('A · 全部监督', 'A'));
+      grade.add(new Option('B · 结构加权', 'B'));
+      grade.add(new Option('C · 颜色与色调', 'C'));
+      grade.value = grades.get(id) ?? 'A';
+      grade.onchange = () => {
+        grades.set(id, grade.value);
+        update();
+      };
+      body.append(grade);
     }
     card.append(btn, body);
     cards.push(card);
@@ -396,7 +420,10 @@ function selectedStyles() {
   return [...stylePairs[form.elements.stage.value]].filter((id) => split[id] !== 'off');
 }
 function update() {
-  const v5 = form.elements.task.value === 'v5',
+  const task = form.elements.task.value,
+    v5 = task === 'v5',
+    v6 = task === 'v6',
+    gradeCounts = { A: 0, B: 0, C: 0 },
     count = { train: 0, val: 0, off: 0 },
     fields = new Map(),
     modes = new Set();
@@ -412,7 +439,10 @@ function update() {
     const style = card.querySelector('.stylePair');
     if (style) {
       style.hidden = !v5 || role === 'off';
-      style.firstElementChild.checked = stylePairs[form.elements.stage.value].has(id);
+      if (v5) style.firstElementChild.checked = stylePairs[form.elements.stage.value].has(id);
+      const grade = card.querySelector('.gradePair');
+      grade.hidden = !v6 || role === 'off';
+      if (!grade.hidden) gradeCounts[grade.value]++;
     }
     for (const b of card.querySelectorAll('[data-role]')) {
       const chosen = b.dataset.role === role;
@@ -430,17 +460,25 @@ function update() {
   for (const key of Object.keys(count)) $('n' + key).textContent = count[key];
   const layered = form.elements.task.value !== 'full';
   let problem = '';
-  if (v5 && (modes.has('L') || modes.has('SHO'))) problem = 'AstroFusion V5 仅支持 RGB 图像。';
+  if ((v5 || v6) && (modes.has('L') || modes.has('SHO'))) problem = `${tasks[task].label} 仅支持 RGB 图像。`;
   else if (layered && modes.has('L')) problem = '分层训练不支持亮度图像，请排除 L 数据。';
   else if (layered && modes.size > 1) problem = '分层训练不能混用 RGB 和 SHO，请只选一种。';
   else if (duplicate) problem = '同一天区不能同时用于训练和验证。';
   else if (!count.train || !count.val) problem = '至少选择一组训练数据和一组验证数据。';
-  const styles = v5 ? `伪标签 ${selectedStyles().length} 组` : '';
+  const styles = v6 ? `A ${gradeCounts.A} · B ${gradeCounts.B} · C ${gradeCounts.C}` :
+    v5 ? `伪标签 ${selectedStyles().length} 组` : '';
   $('styleSummary').textContent = `${styles} · 配置监督方式`;
   const warning = modes.size > 1 ? '当前混合了 RGB 和 SHO，建议分开训练。' : '';
   $('libraryCounts').textContent = problem || warning ||
-    `训练 ${count.train} 组   ·   验证 ${count.val} 组${v5 ? '   ·   ' + styles : ''}`;
-  if (!problem && v5 && catalog.checkpoints[form.elements.init_from.value] === false)
+    `训练 ${count.train} 组   ·   验证 ${count.val} 组${styles ? '   ·   ' + styles : ''}`;
+  if (v6) {
+    const { scheduler, ema_decay } = v6Options.elements;
+    $('openV6').textContent = `训练参数 · ${scheduler.value === 'cosine' ? '余弦' : '恒定'} · EMA ${ema_decay.valueAsNumber ? ema_decay.value : '关闭'}`;
+    if (!problem && !form.elements.init_from.value) problem = 'V6 需要选择 V4 或 V6 的 RGB 初始化权重。';
+    if (!problem && form.elements.stage.value === 'adapter' && !$('branches').querySelector('input:not(:checked)'))
+      problem = '适配器阶段至少需要启用一个分支，请检查训练参数。';
+  }
+  if (!problem && (v5 || v6) && catalog.checkpoints[form.elements.init_from.value] === false)
     problem = '尚未找到初始化权重，请完成上一阶段后刷新，或更改初始化方式。';
   $('hint').textContent = problem || warning;
   const active = state?.active;
@@ -460,8 +498,23 @@ function update() {
   $('output').title = catalog.runs + '/' + form.elements.name.value;
 }
 function inputs() {
-  for (const [task, { label }] of Object.entries(tasks)) form.elements.task.add(new Option(label, task));
-  for (const [stage, label] of Object.entries(stages)) form.elements.stage.add(new Option(label, stage));
+  for (const [task, { label }] of Object.entries(tasks)) {
+    if (task !== 'v6' || catalog.v6_defaults) form.elements.task.add(new Option(label, task));
+  }
+  const branchLabels = {
+    priors: '先验', scene: '全图场景', wavelet: '小波', contrast: '对比度',
+    grade: '调色', stars: '星点', spatial: '空间调制',
+  };
+  for (const branch of catalog.branches ?? []) {
+    const label = el('label', branchLabels[branch] ?? branch);
+    const input = el('input');
+    input.type = 'checkbox';
+    input.name = 'disable';
+    input.value = branch;
+    label.title = branch;
+    label.prepend(input);
+    $('branches').append(label);
+  }
   for (const [path, available] of Object.entries(catalog.checkpoints)) {
     const short = path.split(/[\\/]/).slice(-2).join('/');
     const option = new Option((available ? '' : '未找到 · ') + short, path);
@@ -496,7 +549,7 @@ function newName() {
     task = form.elements.task.value,
     name = form.elements.name;
   name.value = name.defaultValue =
-    (task === 'full' ? 'rgb' : task === 'v5' ? `v5-${form.elements.stage.value}` : task) + '-' +
+    (task === 'full' ? 'rgb' : stages[task] ? `${task}-${form.elements.stage.value}` : task) + '-' +
     [d.getFullYear(), d.getMonth() + 1, d.getDate(), d.getHours(), d.getMinutes(), d.getSeconds()]
       .map((n) => String(n).padStart(2, '0'))
       .join('');
@@ -505,14 +558,26 @@ function taskInfo() {
   const task = form.elements.task.value;
   $('taskHint').textContent = tasks[task].hint;
   const v5 = task === 'v5',
-    joint = task === 'joint' || v5;
-  $('v5Fields').hidden = $('styleSummary').hidden = $('styleHint').hidden = !v5;
-  for (const field of $('v5Fields').querySelectorAll('select,input')) field.disabled = !v5;
+    v6 = task === 'v6',
+    joint = task === 'joint' || v5 || v6;
+  if (activeProfile) {
+    for (const key of Object.keys(activeProfile)) activeProfile[key] = form.elements[key].value;
+  }
+  activeProfile = profiles[task] ?? profiles.base;
+  form.elements.stage.replaceChildren();
+  for (const [value, label] of Object.entries(stages[task] ?? {})) form.elements.stage.add(new Option(label, value));
+  for (const [key, value] of Object.entries(activeProfile)) form.elements[key].value = value ?? '';
+  form.elements.init_from.options[0].text = v6 ? '选择 V4 / V6 权重' : '从头训练';
+  $('stageFields').hidden = $('styleSummary').hidden = !v5 && !v6;
+  $('styleHint').hidden = !v5;
+  $('gradeHint').hidden = $('openV6').hidden = !v6;
+  for (const field of $('stageFields').querySelectorAll('select,input')) field.disabled = !v5 && !v6;
   form.elements.patch.min = form.elements.patch.step = v5 ? 16 : 8;
   $('architecture').textContent = $('modelType').textContent =
-    v5 ? 'AstroFusion V5' : joint ? 'NAF U-Net + 小波 + Asinh' : 'Residual U-Net';
-  $('modelIO').textContent = v5 ? '24 通道 → RGB' : joint ? '15 通道 → RGB' : task === 'full' ? 'RGB → RGB' : 'RGB + 软蒙版 → RGB';
-  $('modelIO').title = v5 ? '无星底图、天文先验与全图场景编码，重合成原始星层'
+    v5 || v6 ? tasks[task].label : joint ? 'NAF U-Net + 小波 + Asinh' : 'Residual U-Net';
+  $('modelIO').textContent = v6 ? '19 通道 → RGB' : v5 ? '24 通道 → RGB' : joint ? '15 通道 → RGB' : task === 'full' ? 'RGB → RGB' : 'RGB + 软蒙版 → RGB';
+  $('modelIO').title = v6 ? 'V4 主干与可控的细节、场景和星点适配器'
+    : v5 ? '无星底图、天文先验与全图场景编码，重合成原始星层'
     : joint ? 'RGB + 12 通道先验，整幅原图的缩略图控制黑场、曝光、Asinh 拉伸、饱和度与色偏' : '';
   for (const key of ['low_freq_weight', 'wavelet_weight', 'tone_weight']) {
     const weight = form.elements[key];
@@ -521,30 +586,31 @@ function taskInfo() {
   }
 }
 form.elements.task.onchange = () => {
-  const joint = ['joint', 'v5'].includes(form.elements.task.value);
-  if (joint && !previousShape) {
-    previousShape = {};
-    for (const [key, value] of Object.entries(jointShape)) {
-      previousShape[key] = form.elements[key].value;
-      form.elements[key].value = value;
-    }
-  } else if (!joint && previousShape) {
-    for (const [key, value] of Object.entries(previousShape)) form.elements[key].value = value;
-    previousShape = null;
-  }
-  if (form.elements.name.value === form.elements.name.defaultValue) newName();
   taskInfo();
+  if (form.elements.name.value === form.elements.name.defaultValue) newName();
   update();
+  fitGraph();
 };
 form.elements.stage.onchange = () => {
+  const stage = form.elements.stage.value;
+  if (stage === 'decoder' || stage === 'decoder2') {
+    form.elements.lr.value = stage === 'decoder2' ? '0.000003' : '0.000001';
+    if (!Number(v6Options.elements.balance_ratio.value))
+      v6Options.elements.continuity_weight.value = stage === 'decoder2' ? '0.5' : '0';
+    form.elements.tone_weight.value = '0';
+    form.elements.low_freq_weight.value = '1';
+    v6Options.elements.min_lr.value = '0.0000001';
+    v6Options.elements.sky_bias_weight.value = '0.5';
+    v6Options.elements.ring_weight.value = '0.3';
+  }
   if (form.elements.name.value === form.elements.name.defaultValue) newName();
   update();
 };
 form.elements.init_from.onchange = update;
 function reset() {
-  previousShape = null;
   split = { ...catalog.roles };
-  const { style_pairs, ...options } = catalog.options;
+  const options = catalog.options, { style_pairs } = options;
+  grades = new Map(Object.entries(options.grades ?? {}));
   stylePairs = {
     restore: new Set(),
     style: new Set(Object.keys(split)),
@@ -557,11 +623,30 @@ function reset() {
     }
     for (const id of selected) stylePairs[options.stage].add(id);
   }
-  const defaults = { stage: 'joint', accumulate: 4, init_from: '', ...options };
-  for (const [key, v] of Object.entries(defaults)) form.elements[key].value = v ?? '';
+  for (const key of ['task', ...Object.keys(labels)]) form.elements[key].value = options[key];
+  for (const [key, value] of Object.entries(catalog.v6_defaults ?? {}))
+    v6Options.elements[key].value = options[key] ?? value;
+  v6Options.elements.ema_decay.setCustomValidity('');
+  for (const input of $('branches').querySelectorAll('input')) input.checked = options.disable?.includes(input.value) ?? false;
+  const base = {
+    width: options.width, patch: options.patch, batch: options.batch, lr: options.lr,
+    chroma_weight: options.chroma_weight, star_weight: options.star_weight, tone_weight: options.tone_weight,
+  };
+  profiles = {
+    base,
+    joint: { ...base, ...jointShape },
+    v5: { ...base, ...jointShape, stage: 'joint', accumulate: 4, init_from: '' },
+    v6: {
+      ...jointShape, stage: 'adapter', accumulate: 4, init_from: '',
+      lr: 0.00005, chroma_weight: 0.6, star_weight: 0.15, tone_weight: 0.3,
+    },
+  };
+  const profile = profiles[options.task] ?? base;
+  for (const key of Object.keys(profile)) profile[key] = options[key];
+  activeProfile = null;
+  taskInfo();
   if (catalog.suggested_name) form.elements.name.value = form.elements.name.defaultValue = catalog.suggested_name;
   else newName();
-  taskInfo();
   gallery();
   error();
 }
@@ -605,11 +690,25 @@ form.onsubmit = (e) => {
   const options = { task: form.elements.task.value };
   for (const k of Object.keys(labels))
     options[k] = k === 'device' ? form.elements[k].value : Number(form.elements[k].value);
-  if (options.task === 'v5') {
+  if (stages[options.task]) {
     options.stage = form.elements.stage.value;
     options.accumulate = form.elements.accumulate.valueAsNumber;
     options.init_from = form.elements.init_from.value || null;
-    options.style_pairs = selectedStyles();
+  }
+  if (options.task === 'v5') options.style_pairs = selectedStyles();
+  if (options.task === 'v6') {
+    if (!v6Options.checkValidity()) {
+      $('v6Panel').showModal();
+      v6Options.reportValidity();
+      return;
+    }
+    for (const key of Object.keys(catalog.v6_defaults)) {
+      const input = v6Options.elements[key];
+      options[key] = key === 'scheduler' ? input.value : input.valueAsNumber;
+    }
+    options.disable = new FormData(v6Options).getAll('disable');
+    options.grades = Object.fromEntries(Object.keys(split).filter((id) => split[id] !== 'off')
+      .map((id) => [id, grades.get(id) ?? 'A']));
   }
   submit('start', { name: form.elements.name.value.trim(), options, roles: split });
 };
@@ -618,7 +717,7 @@ function action(resume) {
     job = state.job;
   $('question').textContent = (resume ? '继续训练' : '停止训练') + ' · ' + job.name;
   $('explain').textContent = resume
-    ? `${taskLabel(job.options)} · 从 last.pt 恢复权重、优化器与历史记录，沿用原配置。`
+    ? `${taskLabel(job.options)} · 从 last.pt 恢复权重、优化器${job.options.task === 'v6' ? '、学习率调度和已启用的 EMA' : ''}与历史记录，沿用原配置。`
     : '将立即结束当前进程，未完成的一轮会丢失。只有已保存 last.pt 的实验可以续训。';
   $('more').hidden = !resume;
   $('additional').disabled = !resume;
@@ -655,14 +754,21 @@ function plot(id, rows, series) {
     ctx.fillText('首轮验证完成后显示曲线', 12, 100);
     return;
   }
-  const values = rows.flatMap((r) => series.map(([key]) => r[key]));
+  const scientific = id === 'learningRate' || id === 'gradient';
+  const format = (v) => scientific ? v.toExponential(2) : v.toFixed(6);
+  series = series.filter(([key]) => rows.some((r) => Number.isFinite(r[key])));
   let low = Infinity,
     high = -Infinity;
-  for (const v of values) {
-    low = Math.min(low, v);
-    high = Math.max(high, v);
+  for (const row of rows) {
+    for (const [key] of series) {
+      const v = row[key];
+      if (!Number.isFinite(v)) continue;
+      low = Math.min(low, v);
+      high = Math.max(high, v);
+    }
   }
-  const pad = Math.max((high - low) * 0.12, high * 0.0001, 1e-7);
+  if (!series.length) return;
+  const pad = Math.max((high - low) * 0.12, high * (scientific ? 0.02 : 0.0001), scientific ? 1e-12 : 1e-7);
   low -= pad;
   high += pad;
   const x = (i) => 72 + (width - 92) * (rows.length === 1 ? 0.5 : i / (rows.length - 1));
@@ -671,7 +777,7 @@ function plot(id, rows, series) {
   for (let i = 0; i <= intervals; i++) {
     const value = low + ((high - low) * i) / intervals,
       pos = y(value);
-    ctx.fillText(value.toFixed(6), 1, pos + 4);
+    ctx.fillText(format(value), 1, pos + 4);
     ctx.strokeStyle = '#383a40';
     ctx.beginPath();
     ctx.moveTo(72, pos);
@@ -685,26 +791,33 @@ function plot(id, rows, series) {
   }
   series.forEach(([key, title, color], i) => {
     ctx.fillStyle = ctx.strokeStyle = color;
-    ctx.fillRect(2 + (i * width) / 2, 21, 13, 3);
-    ctx.fillText(title, 21 + (i * width) / 2, 27);
+    const left = (i * width) / series.length;
+    ctx.fillRect(2 + left, 21, 13, 3);
+    ctx.fillText(title, 21 + left, 27);
     ctx.lineWidth = 2;
     ctx.lineJoin = 'round';
     const curve = new Path2D();
-    rows.forEach((r, j) => curve.lineTo(x(j), y(r[key])));
+    let first = -1, last = -1;
+    rows.forEach((r, j) => {
+      if (!Number.isFinite(r[key])) return;
+      if (first === -1) first = j;
+      last = j;
+      curve.lineTo(x(j), y(r[key]));
+    });
     if (key !== 'baseline_val_mae') {
       const fill = ctx.createLinearGradient(0, 54, 0, height - 30);
       fill.addColorStop(0, color + '30');
       fill.addColorStop(1, color + '00');
       const area = new Path2D(curve);
-      area.lineTo(x(rows.length - 1), height - 30);
-      area.lineTo(x(0), height - 30);
+      area.lineTo(x(last), height - 30);
+      area.lineTo(x(first), height - 30);
       ctx.fillStyle = fill;
       ctx.fill(area);
     }
     ctx.fillStyle = color;
     ctx.stroke(curve);
     ctx.beginPath();
-    ctx.arc(x(rows.length - 1), y(rows.at(-1)[key]), 4 - i, 0, Math.PI * 2);
+    ctx.arc(x(last), y(rows[last][key]), 4 - i, 0, Math.PI * 2);
     ctx.fill();
   });
   canvas.onpointermove = (event) => {
@@ -713,7 +826,7 @@ function plot(id, rows, series) {
     const row = rows[index];
     tip.textContent = [
       `第 ${row.epoch} 轮`,
-      ...series.map(([k, label]) => `${label}  ${row[k].toFixed(6)}`),
+      ...series.map(([k, label]) => `${label}  ${Number.isFinite(row[k]) ? format(row[k]) : '—'}`),
     ].join('\n');
     tip.hidden = false;
     const left = x(index) + 12;
@@ -730,6 +843,11 @@ const lossSeries = [
   ['train_loss', '训练损失', '#ffae77'],
   ['val_loss', '验证损失', '#63d9bc'],
 ];
+function gradientChart() {
+  const term = $('gradientTerm').value;
+  if (term) plot('gradient', state.records, [[term, term.slice('train_grad_'.length), '#ffae77']]);
+}
+$('gradientTerm').onchange = gradientChart;
 function charts() {
   if (!state) return;
   if ($('monitor').hidden) {
@@ -737,11 +855,28 @@ function charts() {
     return;
   }
   if (!state.job) return;
-  plot('loss', state.records, lossSeries);
+  plot('loss', state.records, [...lossSeries, ['ema_val_loss', 'EMA 验证', '#bb9aff']]);
   plot('mae', state.records, [
     ['baseline_val_mae', '原图基准', '#929bb0'],
     ['val_mae', '模型预测', '#ffae77'],
+    ['ema_val_mae', 'EMA 预测', '#bb9aff'],
   ]);
+  $('v6Charts').hidden = state.job.options.task !== 'v6';
+  if ($('v6Charts').hidden) return;
+  const terms = new Set();
+  for (const row of state.records) {
+    for (const key of Object.keys(row)) {
+      if (key.startsWith('train_grad_') && Number.isFinite(row[key])) terms.add(key);
+    }
+  }
+  $('gradientPanel').hidden = !terms.size;
+  plot('learningRate', state.records, [['lr', '学习率', '#83c6ff']]);
+  if (terms.size) {
+    const select = $('gradientTerm'), previous = select.value;
+    select.replaceChildren(...Array.from(terms, (key) => new Option(key.slice('train_grad_'.length), key)));
+    if (terms.has(previous)) select.value = previous;
+    gradientChart();
+  }
 }
 function previewImages(name, epoch) {
   return Object.entries({ light: '原图', prediction: '模型预测', truth: '参考图', residual: '残差 ×4' }).map(
@@ -836,6 +971,15 @@ function render() {
     ['验证 MAE', latest?.val_mae],
     ['最优轮次', best ? `#${best.epoch}` : '—'],
   ];
+  if (job.options.task === 'v6') {
+    stats.push(['学习率', latest?.lr?.toExponential(3)]);
+    if (job.options.ema_decay || latest?.ema_val_loss != null) {
+      const bestEma = records.reduce((b, r) =>
+        Number.isFinite(r.ema_val_loss) && (!b || r.ema_val_loss < b.ema_val_loss) ? r : b, null);
+      stats.push(['EMA 验证损失', latest?.ema_val_loss], ['EMA 验证 MAE', latest?.ema_val_mae],
+        ['EMA 最优轮次', bestEma ? `#${bestEma.epoch}` : '—']);
+    }
+  }
   $('stats').replaceChildren(
     ...stats.map(([k, v]) => {
       const d = el('div', k);
@@ -895,7 +1039,10 @@ $('setupTab').onclick = $('new').onclick = () => {
   showMonitor(false);
 };
 $('monitorTab').onclick = () => showMonitor(true);
-$('reset').onclick = reset;
+$('reset').onclick = () => {
+  reset();
+  fitGraph();
+};
 $('stop').onclick = () => action(false);
 $('resume').onclick = () => action(true);
 $('runs').onchange = (e) => {

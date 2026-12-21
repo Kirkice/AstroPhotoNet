@@ -46,11 +46,15 @@ class V6DataTests(unittest.TestCase):
         light = np.stack((x, y, x + y), axis=-1).astype(np.uint8)
         truth = light.astype(np.uint16) * 257
         self.write_pair(light, truth)
-        source, target, (frame, tone, reference, confidence) = PngPair(
+        source, target, (frame, tone, reference, confidence, box) = PngPair(
             self.root, 32, False, "v6", grade="A").crop(0, 32, None)
         torch.testing.assert_close(source[:3], target)
         torch.testing.assert_close(confidence, torch.ones(1, 32, 32))
         torch.testing.assert_close(frame, frame_thumbnail(light))
+        x0, y0 = (source[:2, 0, 0] * 255).round()
+        # The 128x80 field occupies rows 48:208 in the 256-square letterbox.
+        origin = torch.stack((x0, y0 + 24))
+        torch.testing.assert_close(box, torch.cat((origin, origin + 32)) / 128)
         torch.testing.assert_close(tone, tone_thumbnail(light))
         torch.testing.assert_close(reference, tone_thumbnail(truth))
         original = PngPair(self.root, 32, True, "v6", grade="B")
@@ -61,7 +65,7 @@ class V6DataTests(unittest.TestCase):
         torch.testing.assert_close(before, after)
         torch.testing.assert_close(a[:2], b[:2])
         self.assertFalse(torch.equal(a[2], b[2]))
-        _, _, (_, _, other, zero) = PngPair(self.root, 32, False, "v6", grade="C").crop(0, 32, None)
+        _, _, (_, _, other, zero, _) = PngPair(self.root, 32, False, "v6", grade="C").crop(0, 32, None)
         torch.testing.assert_close(zero, torch.zeros(1, 32, 32))
         torch.testing.assert_close(other, tone_thumbnail(65535 - truth))
         with self.assertRaisesRegex(ValueError, "grade"):
@@ -73,7 +77,7 @@ class V6DataTests(unittest.TestCase):
         truth = np.where(x[..., None] < 64, light, 255 - light)
         self.write_pair(light, truth)
         full = PngPair(self.root, 128, False, "v6", grade="B")
-        _, _, (_, _, _, weights) = full.crop(0, 128, None)
+        _, _, (_, _, _, weights, _) = full.crop(0, 128, None)
         self.assertEqual(weights.shape, (1, 128, 128))
         self.assertEqual(weights.dtype, torch.float32)
         self.assertGreater(weights[0, :, :16].mean(), 0.9)
@@ -83,7 +87,7 @@ class V6DataTests(unittest.TestCase):
         pair = PngPair(self.root, 32, True, "v6", grade="B")
         patches = Patches([pair], 32, 16, 9, True)
         orientations = set()
-        for source, target, (frame, tone, reference, confidence) in (patches[i] for i in range(len(patches))):
+        for source, target, (frame, tone, reference, confidence, box) in (patches[i] for i in range(len(patches))):
             # R and G encode original frame coordinates, independent of the
             # training sampler and its rotation/reflection choices.
             ix, iy = (source[:2] * 255).round().long().numpy()
@@ -92,6 +96,7 @@ class V6DataTests(unittest.TestCase):
             rgb = np.rint(frame.numpy()[:, ::2, ::2].transpose(1, 2, 0) * 255).astype(np.uint8)
             row, col = np.argwhere((rgb[..., 0] == ix[0, 0]) & (rgb[..., 1] == iy[0, 0]))[0]
             np.testing.assert_array_equal(rgb[row:row + 32, col:col + 32], light[iy, ix])
+            torch.testing.assert_close(box, torch.tensor([col, row, col + 32, row + 32]) / 128)
             torch.testing.assert_close(tone, tone_thumbnail(rgb))
             torch.testing.assert_close(reference, tone_thumbnail(truth[rgb[..., 1], rgb[..., 0]]))
             orientations.add(tuple(rgb[0, 0, :2]))
@@ -104,7 +109,7 @@ class V6DataTests(unittest.TestCase):
         truth = 32 + np.exp(-radius2 / 18) * [30, 110, 205]
         self.write_pair(light.astype(np.uint8), truth.astype(np.uint8))
         pair = PngPair(self.root, 96, False, "v6", grade="B")
-        confidence = pair.crop(0, 96, None)[2][-1]
+        confidence = pair.crop(0, 96, None)[2][3]
         self.assertGreater(confidence[0, 40:56, 40:56].mean(), 0.9)
 
     def test_stratification_keeps_random_share_and_falls_back_on_empty_fields(self):

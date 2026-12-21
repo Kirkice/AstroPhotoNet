@@ -1,10 +1,16 @@
 """Per-pair aesthetic supervision. Only pooled RGB and scene tone reach tier C."""
+from functools import lru_cache
+from math import hypot
+
 import torch
 from torch.nn import functional as F
 
 from ..images import LUMA
+from ..joint import proposal_penalty
+from ..psf import aperture_signals, psf_geometry
 from ..wavelet import decompose
 from .color import rgb_to_oklab
+from .detail import _faint
 
 _DIMS = (1, 2, 3)
 _MS_WEIGHTS = (0.0448, 0.2856, 0.3001, 0.2363, 0.1333)
@@ -58,7 +64,114 @@ def _background(lab, delta, sky):
     return gradient * 0.5, _region((chroma - local).abs(), sky)
 
 
-def objective(source, target, prediction, confidence, mapped, reference, args):
+def loss_weights(args):
+    """Multipliers shared by the optimized objective and gradient attribution."""
+    return dict(charbonnier=1., ms_ssim=0.5, chroma=args.chroma_weight, tone=args.tone_weight,
+                low_freq=args.low_freq_weight, wavelet=args.wavelet_weight, contrast=0.3,
+                sky_gradient=0.4, chroma_noise=0.25, star=args.star_weight,
+                psf=getattr(args, 'psf_weight', 0.05), faint=getattr(args, 'faint_weight', 0.1),
+                sky_bias=getattr(args, 'sky_bias_weight', 0.), ring=getattr(args, 'ring_weight', 0.),
+                continuity=getattr(args, 'continuity_weight', 0.), clipping=getattr(args, 'clipping_weight', 0.))
+
+
+def _continuity(delta, target, trust, max_scale):
+    # Match signed RGB slopes, not their magnitude: a plateau and a reversed
+    # gradient must both cost more than a faithful ramp. Never mask by prediction.
+    loss = delta.new_zeros(delta.size(0))
+    scales = 0
+    for size in ((2, 4, 8, 16, 32, 64, 128) if max_scale else (2, 8)):
+        if (max_scale and size > max_scale) or min(delta.shape[-2:]) < 2 * size:
+            break
+        scales += 1
+        if scales == 1:
+            residual, reference = delta * trust, target * trust
+            mass = trust
+            previous = 1
+        stride = size // previous
+        previous = size
+        mass = F.avg_pool2d(mass, stride)
+        residual = F.avg_pool2d(residual, stride)
+        reference = F.avg_pool2d(reference, stride)
+        denom = mass.clamp_min(1e-8)
+        slopes, guide = residual / denom, reference / denom
+        for axis in (2, 3):
+            shared = mass.unfold(axis, 2, 1).amin(-1)
+            contrast = guide.diff(dim=axis).abs().amax(1, keepdim=True)
+            # Fade out real boundaries over a 2% change in any reference channel.
+            weight = shared * (1 - contrast / .02).relu()
+            loss = loss + _region(slopes.diff(dim=axis).abs(), weight)
+    return loss / max(1, 2 * scales)
+
+
+def _sky_bias(delta, sky):
+    # Pool signed RGB errors before taking absolute values. Weight by sky
+    # coverage, so neither a sparse edge nor an empty block dominates the crop.
+    size = min(64, *delta.shape[-2:])
+    error = F.avg_pool2d(delta * sky, size, ceil_mode=True, divisor_override=1)
+    return error.abs().mean(1).sum((1, 2)) / sky.sum(_DIMS).clamp_min(1)
+
+
+@lru_cache(maxsize=16)
+def _ring_offsets(width, device):
+    rings = [[y * width + x for y in range(-9, 10) for x in range(-9, 10)
+              if round(hypot(y, x)) == r] for r in (3, 4, 5, 6, 7, 9)]
+    return torch.tensor(sum(rings, []), device=device), tuple(map(len, rings))
+
+
+def _dark_rings(light, baseline, centers, confidence):
+    """Penalize new negative stellar wings, not intentional positive halo reduction."""
+    width = light.size(-1)
+    if min(light.shape[-2:]) < 19:
+        return light.new_zeros(light.size(0))
+    trust, pos = F.max_pool2d((centers * confidence)[..., 9:-9, 9:-9], 9,
+                              ceil_mode=True, return_indices=True)
+    pos = pos.flatten(1)
+    offsets, lengths = _ring_offsets(width, light.device)
+    indices = (pos + 18 * (pos // (width - 18)) + 9 * (width + 1))[..., None] + offsets
+
+    def gather(plane):
+        return plane.flatten(1).gather(1, indices.flatten(1)).view_as(indices)
+
+    weights = gather(confidence)
+    mass = torch.stack([r.sum(-1) for r in weights.split(lengths, -1)], -1)
+
+    def deficits(plane):
+        rings = (gather(plane) * weights).split(lengths, -1)
+        levels = torch.stack([r.sum(-1) for r in rings], -1) / mass.clamp_min(1e-6)
+        return (levels[..., -1:] - levels[..., :-1]).relu()
+
+    excess = (deficits(light) - deficits(baseline) - 0.001).relu()
+    valid = (mass[..., :-1] > 0) & (mass[..., -1:] > 0)
+    score = (excess * valid).amax(-1)
+    trust = trust.flatten(1) * valid.any(-1)
+    return (score * trust).sum(1) / trust.sum(1).clamp_min(1)
+
+
+def _stellar(light, baseline, centers, confidence, agreement, weights, floor):
+    # No incomplete sky rings. Tier C and locally untrusted centers carry no weight.
+    if min(light.shape[-2:]) < 7 or not (weights['psf'] or (weights['faint'] and floor)):
+        zero = torch.zeros_like(agreement)
+        return zero, zero
+    trust, signal, ref = aperture_signals(light, _luma(baseline.detach().float()), centers * confidence)
+    flux, original = signal.mean(-1), ref.mean(-1)
+    dim = _faint(ref.amax(-1))
+    if weights['psf']:
+        # Preserve the geometry of measurable stars. Only bright anchors have
+        # a symmetric flux cost; faint stars may be brightened or gently shrunk.
+        error = psf_geometry(signal, ref) + (1 - dim) * (flux - original).abs()
+        psf = (trust * error).sum(1) / trust.sum(1).clamp_min(1) * agreement
+    else:
+        psf = torch.zeros_like(agreement)
+    if weights['faint'] and floor:
+        trust = trust * dim * (original > 0)
+        shortfall = (floor * original - flux).relu()
+        faint = (trust * shortfall).sum(1) / trust.sum(1).clamp_min(1) * agreement
+    else:
+        faint = torch.zeros_like(agreement)
+    return psf, faint
+
+
+def objective(source, target, prediction, confidence, mapped, reference, args, *, baseline=None, proposal=None):
     """Return unreduced sample vectors, retaining absolute regional agreement."""
     prediction = prediction.float()
     delta = prediction - target
@@ -89,14 +202,31 @@ def objective(source, target, prediction, confidence, mapped, reference, args):
     sky_gradient, chroma_noise = _background(lab, delta, sky * confidence)
     sky_gradient = sky_gradient * agreement
     chroma_noise = chroma_noise * agreement
-    # Favor reference star colors and avoid burnt cores and dark ringing. No
-    # comparison to the input aperture, radius or point spread function.
+    # The reference guides color, not the shape or brightness of a source star.
     clipping = (prediction - 0.98).relu().mean(1, keepdim=True)
     surround = F.avg_pool2d(y * confidence, 9, 1, 4) / F.avg_pool2d(confidence, 9, 1, 4).clamp_min(1e-8)
     star = _region(color_error + clipping + (surround - y).relu(), stars * confidence) * agreement
-    loss = (charbonnier + 0.5 * ms_ssim + args.chroma_weight * chroma + args.tone_weight * tone
-            + args.low_freq_weight * low_freq + args.wavelet_weight * wavelet + 0.3 * contrast
-            + 0.4 * sky_gradient + 0.25 * chroma_noise + args.star_weight * star)
-    return dict(loss=loss, charbonnier=charbonnier, ms_ssim=ms_ssim, chroma=chroma, tone=tone,
-                low_freq=low_freq, wavelet=wavelet, contrast=contrast, sky_gradient=sky_gradient,
-                chroma_noise=chroma_noise, star=star)
+    weights = loss_weights(args)
+    # Compare in the same tone and grade as the rendered crop, before residuals.
+    base = source[:, :3] if baseline is None else baseline
+    psf, faint = _stellar(y, base, source[:, 14:15], confidence, agreement, weights,
+                          getattr(args, 'faint_floor', 0.75))
+    sky_bias = ring = continuity = clipping = torch.zeros_like(agreement)
+    if weights['clipping']:
+        if proposal is None:
+            raise ValueError('clipping_weight requires a pre-limit RGB proposal')
+        clipping = (proposal_penalty(proposal.float(), target) * confidence).mean(_DIMS)
+    if weights['continuity']:
+        nebula = torch.maximum(source[:, 4:5], torch.maximum(source[:, 16:17], source[:, 18:19]))
+        trust = nebula * (1 - stars) * confidence
+        continuity = _continuity(delta, target, trust, getattr(args, 'continuity_max_scale', 0)) * agreement
+    if weights['sky_bias']:
+        sky_bias = _sky_bias(delta, sky * confidence) * agreement
+    if weights['ring']:
+        ring = _dark_rings(y, _luma(base.detach().float()), source[:, 14:15], confidence) * agreement
+    terms = dict(charbonnier=charbonnier, ms_ssim=ms_ssim, chroma=chroma, tone=tone,
+                 low_freq=low_freq, wavelet=wavelet, contrast=contrast, sky_gradient=sky_gradient,
+                 chroma_noise=chroma_noise, star=star, psf=psf, faint=faint, sky_bias=sky_bias, ring=ring,
+                 continuity=continuity, clipping=clipping)
+    terms['loss'] = sum(weight * terms[name] for name, weight in weights.items() if weight)
+    return terms

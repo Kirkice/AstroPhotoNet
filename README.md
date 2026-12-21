@@ -45,15 +45,56 @@ python -m sirlimax denoise --task v6 --checkpoint models/joint-asinh-v4-191.pt -
 
 `joint`、`v5` 同样支持 `--upscale`；不指定时保留原尺寸。[实现计划、迁移命令与质量预设](v6_plan.md)。
 
-准备好 `configs/rgb.toml` 中的 `light.png`、`truth.png` 后，使用命令行训练。以下命令依次训练新分支、联合微调、推理；请按需分别执行。
+准备好 `configs/rgb.toml` 中的 `light.png`、`truth.png` 后，按需分别运行适配器训练、末级解码器微调和推理。已有 Adapter EMA 时从第二条开始。
 
 ```bash
 python -m sirlimax train-png --config configs/v6_adapter.toml
-python -m sirlimax train-png --config configs/v6_adapter.toml --stage joint --init-from runs/v6-adapter/best.pt --run runs/v6-joint --lr 0.00003 --epochs 30
-python -m sirlimax denoise --task v6 --checkpoint runs/v6-joint/best.pt --source light.png --preset vivid --shrink 0.6 --star-color 0.8 --output output/v6.png
+python -m sirlimax train-png --config configs/v6_decoder2.toml
+python -m sirlimax denoise --task v6 --checkpoint runs/v6-decoder2/best.pt --source light.png --preset vivid --shrink 0.6 --star-color 0.8 --output output/v6.png
 ```
 
 续训用同阶段、相同数据配置和 `--resume runs/v6-adapter/last.pt`；跨阶段使用 `--init-from` 和新目录，不继承优化器和验证排名。详见 [V6 训练分级和推理控制](v6_plan.md#3-审美网络逐项验证)。
+
+### V6 渐变诊断
+
+```bash
+python -m sirlimax diagnose-png --checkpoint runs/v6-adapter/best_ema.pt --pairs res/denoise/M45/RGB res/denoise/M78 res/lbn777 --output output/v6-trace
+```
+
+使用新的输出目录。按 `--pairs` 顺序生成 `field-001` 等目录，`report.json` 记录来源、阶段指标、饱和率及阈值。此命令可检查验证图，不代表独立测试。`natural` 下软限制后就是最终结果。残差 PNG 以中灰为零、放大 4 倍；残差和可能越界的中间图另存未裁剪的 HWC RGB float32 `.npy`。热图红色为新增亮度跳变，蓝色为消失，黄色为保留；按方向逐边匹配，显示时略作膨胀。`gradient.png` 表示平滑参考区相邻像素 RGB 坡度误差的最大通道，0.02 及以上显示为白。警告并不等同于实际可见的色带。
+
+### V6 训练与选模
+
+P0 渐变保护实验：`python -m sirlimax train-png --config configs/v6_p0.toml`，或 `python -m sirlimax web --config configs/v6_p0.toml --port 8877`。从原 Adapter EMA 开始，保存到 `runs/v6-p0`，与双级 Decoder 使用相同分组。`wavelet_guard` 按小波新增的局部亮度跳变降低弱信号区增益，保护星点，强度随模型保存。`clipping_weight` 对软限制之前的 RGB 越界和暗亮端余量不足施加惩罚；只用可信参考区域。`continuity_max_scale=128` 逐倍比较 2–128 px 的 RGB 坡度，小裁块自动跳过不足两块的尺度；0 沿用原 2、8 px。
+
+`balance_ratio=0.2` 以加权低频梯度范数的 20% 为渐变项目标，每 10 次更新采样一次，倍率平滑限制在 0.5–16 倍；无信号时保持原值。`train_optimized_loss` 是实际反传目标，`continuity_scale` 为当前倍率。`train_loss`、`val_loss` 和 EMA 排名保持固定权重。`--resume` 恢复倍率；不可直接用旧实验续训新目标。旧权重默认关闭小波保护。新配置的 `initial_validation` 已启用保护，比较原 Adapter 时要另看同图结果。
+
+`configs/v6_decoder2.toml` 是双级微调实验，从同一 Adapter EMA 解冻末两级解码器，峰值学习率 `3e-6`，其余分支冻结。`continuity_weight=0.5` 比较星云和尘埃区域在 2、8 像素块之间的 RGB 坡度，排除星点与无可信监督区域，参考图任一通道块间差达到 2% 时跳过该边。看 `val_continuity` 时同时检查原图渐变、星点和 `initial_validation`。工作台：`python -m sirlimax web --config configs/v6_decoder2.toml --port 8877`。下方单级配置保留作对照。
+
+`configs/v6_decoder.toml` 从 `runs/v6-adapter/best_ema.pt` 初始化，只训练最后一级解码器。全图色调、共享场景编码器、调色、专家头和其他适配器全部冻结。峰值学习率 `1e-6`，最低 `1e-7`，默认最多 10 轮，耐心 3 轮。低频权重从 0.5 提到 1，`sky_bias_weight` 约束可信背景的 64 像素块平均色差，`ring_weight` 惩罚相对于调色后输入新增的星点暗环。工作台启动命令：`python -m sirlimax web --config configs/v6_decoder.toml --port 8877`。
+
+此配置复用 31 组训练对，`val` 替换原验证清单。M78 和 M45 按天区各占 50%，M45 含两张 Seestar 和一张 Moana。`metrics.jsonl` 中的 `initial_validation` 是用新损失与新验证集复评的初始权重；对照 `val_loss`、`ema_val_loss` 和 `val_field_*`，如未改善则保留原 Adapter。不要跨配置直接比较 Loss。**Decoder 已用 M45 选模，不得再拿任何 M45 图作独立测试**；下方含 M45 的对照命令仅适用于原 Adapter。评估 Decoder 请只传 `--pairs res/lbn777` 或新天区。
+
+运行 `python -m sirlimax web --config configs/v6_adapter.toml` 打开 V6 工作台。默认冻结 V4 主干，训练场景、空间和细节分支。空间分支根据裁块在原图的位置调制局部特征，推理时共享全图编码。对同一检查点加 `--disable spatial` 可比较关闭空间分支后的效果。`--protect 0` 到 `--protect 1` 控制暗星保护，独立于 `--shrink`。
+
+- 每轮 200 个微批，`accumulate = 4` 对应 50 次 AdamW 更新，不足 4 个的尾组按实际批数归一化。`warmup_epochs = 2` 线性预热到 `lr = 0.00005`，随后 `scheduler = "cosine"` 衰减至 `min_lr = 0.000001`。设 `"constant"` 可在预热后保持峰值。`grad_clip = 1.0` 在更新前限制总梯度范数。
+- `ema_decay = 0.995` 每次更新后平滑权重。相同验证裁块分别选出 `best.pt` 和 `best_ema.pt`，两个版本都未改善才累计早停轮数。`metrics.jsonl` 中 `lr` 是该轮最后一次更新的学习率，`optimizer_updates` 是累计更新次数，`ema_val_*` 是独立验证结果。
+- `grad_interval = 50` 从首次更新开始每 50 次更新抽取首个微批，记录各加权损失对可训练参数的梯度 L2 范数（`train_grad_*`），按轮平均；它不是损失占比。额外反向计算会减慢训练。`grad_interval`、`grad_clip`、`warmup_epochs`、`ema_decay` 分别设为 0 可关闭对应功能。
+- `psf_weight` 约束星点形态，`faint_weight` 约束暗星的局部亮度，分别设 0 可关闭。`faint_floor = 0.75` 是相对色调映射后输入的软下限，不是星点检出率保证。
+- `last.pt` 保留普通权重、AdamW、EMA 和调度进度。恢复时保持原始学习率与配置，`--epochs` 表示追加轮数，不会重置预热或延长原余弦周期。周期结束后维持最低学习率。要启动新周期，用 `--init-from` 与新的 `--run`。`best_ema.pt` 仅供推理或初始化，不可直接 `--resume`。
+
+### 比较 V4、V6 与 EMA
+
+安装更新的项目依赖后，选择从未参与训练或验证的配对目录，输出目录使用新路径。每个 `--model` 后依次填写标签和权重路径：
+
+```powershell
+python -m sirlimax compare-png --pairs res/denoise/M45/RGB res/lbn777 `
+  --model V4 models/joint-asinh-v4-191.pt `
+  --model V6 runs/v6-adapter/best.pt --model EMA runs/v6-adapter/best_ema.pt `
+  --output output/v6-comparison
+```
+
+查看 `report.md`、`report.json`、原尺寸 PNG 与局部放大图。先与未处理的 Light 比较，再检查星点、暗尘和渐变。星点匹配、剪切和断层检测是显示图诊断，不代表线性测光或人工审美结论。新版训练的损失定义已变化，不要与 V4 的验证损失直接排名。
 
 ## AstroFusion V5（实验性，需自行训练）
 

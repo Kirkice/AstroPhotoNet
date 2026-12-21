@@ -480,19 +480,65 @@ select {
   font: 13px inherit;
   background: #18191c;
 }
-#v5Fields select {
+#stageFields select {
   width: 68%;
   font: inherit;
   text-overflow: ellipsis;
   color: var(--tone);
 }
-#styleSummary {
+#styleSummary,
+#openV6 {
   width: 100%;
   margin-bottom: 8px;
   color: var(--tone);
 }
-#styleHint {
+#styleHint,
+#gradeHint {
   margin-bottom: 12px;
+}
+.gradePair {
+  display: block;
+  width: calc(100% - 14px);
+  margin: 0 7px 7px;
+  padding: 6px;
+  font-size: 12px;
+  color: #91c4ff;
+}
+#v6Panel {
+  width: min(640px, 94vw);
+}
+#v6Options fieldset {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(145px, 1fr));
+  gap: 10px;
+  margin: 16px 0;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 12px;
+}
+#v6Options legend {
+  color: var(--accent);
+  padding-inline: 6px;
+}
+#v6Options p {
+  grid-column: 1 / -1;
+  font-size: 12px;
+  color: var(--muted);
+}
+#v6Options :is(select, input[type='number']) {
+  display: block;
+  width: 100%;
+  margin-top: 5px;
+}
+#branches label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  accent-color: var(--accent);
+}
+#v6Options .controls {
+  justify-content: flex-end;
 }
 .stylePair {
   display: flex;
@@ -786,6 +832,13 @@ progress::-webkit-progress-value {
 }
 .charts .panel {
   position: relative;
+}
+#v6Charts:has(#gradientPanel[hidden]) {
+  grid-template-columns: 1fr;
+}
+#gradientTerm {
+  padding: 4px 8px;
+  font: 12px var(--mono);
 }
 canvas {
   display: block;

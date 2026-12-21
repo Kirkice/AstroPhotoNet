@@ -11,6 +11,7 @@ class Strengths(NamedTuple):
     color: float = 1.
     shrink: float = 1.
     star_color: float = 1.
+    protect: float = 1.
 
 
 KNOBS = Strengths._fields
@@ -21,12 +22,12 @@ PRESETS = {
     'detail': Strengths(1., .8, .55, 1., 1., .7, .9, .7),
     'custom': Strengths(),
 }
-BRANCHES = ('priors', 'scene', 'wavelet', 'contrast', 'grade', 'stars')
+BRANCHES = ('priors', 'scene', 'wavelet', 'contrast', 'grade', 'stars', 'spatial')
 
 
 def strengths(values):
     if values is None:
         return PRESETS['natural']
-    if len(values) != len(KNOBS) or not all(0 <= v <= 1 for v in values):
-        raise ValueError('V6 expects eight strengths in [0, 1]')
+    if len(values) not in (8, len(KNOBS)) or not all(0 <= v <= 1 for v in values):
+        raise ValueError('V6 expects eight strengths plus optional protect, all in [0, 1]')
     return Strengths(*values)

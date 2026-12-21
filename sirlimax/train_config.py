@@ -33,9 +33,14 @@ _PNG_OPTIONS.update(
 _KEYS = {"train", "val", "run", "train_only", "resume"}
 _V5_DEFAULTS = dict(stage="restore", accumulate=1, init_from=None, style_pairs=None)
 _V5_STAGES = ("restore", "style", "joint")
-_V6_STAGES = ("adapter", "joint", "finetune")
+_DECODER_LR = {"decoder": 1e-6, "decoder2": 3e-6}
+_V6_STAGES = ("adapter", "joint", "finetune", *_DECODER_LR)
 _GRADES = ("grade_b", "grade_c", "exclude")
-_V6_KEYS = {*_GRADES, "disable"}
+V6_DEFAULTS = dict(scheduler="cosine", warmup_epochs=2, min_lr=1e-6, ema_decay=0.995,
+                   grad_clip=1.0, grad_interval=50, psf_weight=0.05, faint_weight=0.1,
+                   faint_floor=0.75, sky_bias_weight=0.0, ring_weight=0.0, continuity_weight=0.0,
+                   wavelet_guard=0.0, clipping_weight=0.0, continuity_max_scale=0, balance_ratio=0.0)
+_V6_KEYS = {*_GRADES, "disable", *V6_DEFAULTS}
 
 
 def add_training_arguments(parser: ArgumentParser, *, png: bool = False) -> None:
@@ -52,8 +57,11 @@ def add_training_arguments(parser: ArgumentParser, *, png: bool = False) -> None
     if png:
         checkpoint.add_argument("--init-from", type=Path, metavar="CHECKPOINT",
                                 help="v5/v6: start from V4 or same-version weights, without optimizer state")
-        parser.add_argument("--stage", help="v5: restore/style/joint; v6: adapter/joint/finetune")
-        parser.add_argument("--accumulate", type=int, help="v5/v6: batches per gradient update (default: 1)")
+        parser.add_argument("--stage", help="v5: restore/style/joint; v6: " + "/".join(_V6_STAGES))
+        parser.add_argument("--accumulate", type=int, help="batches per optimizer update (v5: 1, v6: 4)")
+        for key, default in V6_DEFAULTS.items():
+            parser.add_argument("--" + key.replace("_", "-"), type=type(default),
+                                help=f"v6: {key.replace('_', ' ')} (default: {default})")
         for key in _GRADES:
             parser.add_argument("--" + key.replace("_", "-"), type=Path, nargs="*", help=f"v6: {key} pairs")
         parser.add_argument("--disable", nargs="*", help="v6: disable selected adapter branches")
@@ -73,8 +81,8 @@ def _load_config(path: Path, specs: dict) -> dict:
     groups = {}
     if specs is _PNG_OPTIONS and "split" in values:
         split = values.pop("split")
-        if not isinstance(split, str) or not split.strip() or {"train", "val"} & values.keys():
-            raise ValueError(f"{path}: use a split file path or inline train/val, not both")
+        if not isinstance(split, str) or not split.strip() or "train" in values:
+            raise ValueError(f"{path}: use a split file path or inline train, not both")
         groups = _load_config(base / split, {})
         if groups.keys() != {"train", "val"}:
             raise ValueError(f"{split}: expected only train and val")
@@ -101,12 +109,14 @@ def _load_config(path: Path, specs: dict) -> dict:
         else:
             if key == "train_only":
                 expected = bool
+            elif key in V6_DEFAULTS:
+                expected = type(V6_DEFAULTS[key])
             else:
                 expected = type(_V5_DEFAULTS[key] if key in _V5_DEFAULTS else specs[key][0])
             if type(value) is not expected and not (expected is float and type(value) is int):
                 raise ValueError(f"{path}: {key} must be {expected.__name__}")
-    values.update(groups)
-    return values
+    # An explicit validation list replaces the split's validation fields.
+    return groups | values
 
 
 def png_band(path: Path) -> str:
@@ -155,16 +165,47 @@ def _resolve_v5(options: dict, pairs: list[Path]) -> None:
             raise ValueError("style_pairs must be a subset of train and val")
 
 
+def validate_v6_options(options: dict) -> None:
+    if options["stage"] not in _V6_STAGES:
+        raise ValueError("v6 stage must be one of " + ", ".join(_V6_STAGES))
+    limit = _DECODER_LR.get(options["stage"])
+    if limit and options["lr"] > limit:
+        raise ValueError(f"decoder peak lr must not exceed {limit:g}")
+    if options["scheduler"] not in ("cosine", "constant"):
+        raise ValueError("v6 scheduler must be cosine or constant")
+    for key in ("accumulate", "warmup_epochs", "grad_interval"):
+        if type(options[key]) is not int or options[key] < int(key == "accumulate"):
+            raise ValueError(f"invalid v6 {key}")
+    for key in ("min_lr", "grad_clip", "psf_weight", "faint_weight", "ema_decay", "faint_floor",
+                "sky_bias_weight", "ring_weight", "continuity_weight", "wavelet_guard", "clipping_weight",
+                "balance_ratio"):
+        value = options[key]
+        if type(value) not in (float, int) or not isfinite(value) or value < 0:
+            raise ValueError(f"v6 {key} must be finite and nonnegative")
+    scale = options["continuity_max_scale"]
+    if type(scale) is not int or scale not in (0, 2, 4, 8, 16, 32, 64, 128):
+        raise ValueError("continuity_max_scale must be 0 (legacy) or a power of two from 2 to 128")
+    if options["wavelet_guard"] > 1 or options["balance_ratio"] > 1:
+        raise ValueError("wavelet_guard and balance_ratio must be in [0,1]")
+    if options["balance_ratio"] and not all(options[k] for k in ("grad_interval", "low_freq_weight", "continuity_weight")):
+        raise ValueError("balance_ratio requires positive grad_interval, low_freq_weight and continuity_weight")
+    if options["scheduler"] == "cosine" and options["min_lr"] > options["lr"]:
+        raise ValueError("v6 min_lr cannot exceed lr")
+    if options["ema_decay"] >= 1 or options["faint_floor"] > 1:
+        raise ValueError("expected ema_decay in [0,1) and faint_floor in [0,1]")
+
+
 def _resolve_v6(options):
     from .v6.controls import BRANCHES
     if "style_pairs" in options:
         raise ValueError("v6 uses grade_b, grade_c and exclude instead of style_pairs")
     if bool(options.setdefault("init_from", None)) == bool(options["resume"]):
         raise ValueError("v6 requires exactly one of init_from or resume")
-    if options.setdefault("stage", "adapter") not in _V6_STAGES:
-        raise ValueError("v6 stage must be adapter, joint or finetune")
-    if options.setdefault("accumulate", 1) < 1:
-        raise ValueError("v6 accumulate must be positive")
+    options.setdefault("stage", "adapter")
+    options.setdefault("accumulate", 4)
+    for key, default in V6_DEFAULTS.items():
+        options.setdefault(key, default)
+    validate_v6_options(options)
     disabled = set(options.setdefault("disable", []))
     if disabled.difference(BRANCHES):
         raise ValueError(f"unknown V6 branch; expected {', '.join(BRANCHES)}")
@@ -204,7 +245,11 @@ def resolve_training_args(args: Namespace) -> Namespace:
         values.pop("val", None)
     options = {key: spec[0] for key, spec in specs.items()}
     if png and overrides.get("task", values.get("task")) == "v6":
-        options.update(chroma_weight=0.6, star_weight=0.15, tone_weight=0.3, lr=1e-4)
+        options.update(chroma_weight=0.6, star_weight=0.15, tone_weight=0.3, lr=5e-5)
+        stage = overrides.get("stage", values.get("stage"))
+        if stage in _DECODER_LR:
+            options.update(lr=_DECODER_LR[stage], min_lr=1e-7, sky_bias_weight=0.5, ring_weight=0.3,
+                           low_freq_weight=1., tone_weight=0., continuity_weight=0.5 if stage == "decoder2" else 0.)
     options.update(train=None, val=None, run=None, train_only=False, resume=None)
     options.update(values)
     options.update(overrides)
@@ -228,7 +273,7 @@ def resolve_training_args(args: Namespace) -> Namespace:
         if options["task"] == "v6":
             _resolve_v6(options)
         elif options.keys() & _V6_KEYS:
-            raise ValueError("pair grades and adapter branches require --task v6")
+            raise ValueError("V6 options require --task v6")
         pairs = [*options["train"], *options["val"]]
         validate_png_task(options["task"], pairs)
         if options["task"] == "v5":

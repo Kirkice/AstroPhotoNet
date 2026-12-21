@@ -21,13 +21,14 @@ def _check_holdout(settings: dict | None, pairs: list[Path]) -> None:
         raise ValueError('expected distinct held-out PNG pair directories')
     fields = {png_field(path) for path in pairs}
     for split in ('train', 'val'):
-        paths = settings.get(split) if isinstance(settings, dict) else None
-        if not isinstance(paths, list) or not all(isinstance(p, str) and p.strip() for p in paths):
-            raise ValueError(f'cannot verify held-out fields: missing or invalid checkpoint settings.{split}')
-        # A checkpoint trained on Windows can be evaluated on a POSIX machine.
-        overlap = fields & {png_field(Path(p.replace('\\', '/'))) for p in paths + settings.get('ancestor_' + split, [])}
-        if overlap:
-            raise ValueError(f'sky-field leakage between {split} and test: {", ".join(sorted(overlap))}')
+        for key in (split, 'ancestor_' + split):
+            paths = settings.get(key, [] if key != split else None) if isinstance(settings, dict) else None
+            if not isinstance(paths, list) or not all(isinstance(p, str) and p.strip() for p in paths):
+                raise ValueError(f'cannot verify held-out fields: missing or invalid checkpoint settings.{key}')
+            # A checkpoint trained on Windows can be evaluated on a POSIX machine.
+            overlap = fields & {png_field(Path(p.replace('\\', '/'))) for p in paths}
+            if overlap:
+                raise ValueError(f'sky-field leakage between {key} and test: {", ".join(sorted(overlap))}')
 
 
 def _unit(rgb: np.ndarray) -> np.ndarray:
@@ -40,21 +41,22 @@ def _contrast(y: np.ndarray) -> np.ndarray:
     return y - cv2.blur(y, (7, 7), borderType=cv2.BORDER_REPLICATE)
 
 
-def _score(image: np.ndarray, truth: np.ndarray) -> dict:
-    """Score RGB channels in strips; include three extra rows for reference-star contrast."""
+def _score(image: np.ndarray, truth: np.ndarray, diagnostics=None) -> dict:
+    """Score RGB in strips with context for reference peaks and optional multi-scale diagnostics."""
     if image.shape != truth.shape:
         raise ValueError(f'image shape {image.shape} differs from truth.png {truth.shape}')
     if image.dtype.kind == 'f' and not (image.min() >= 0 and image.max() <= 1):
         raise ValueError('expected finite prediction in [0, 1]')
     h, w = truth.shape[:2]
     absolute = squared = star_error = 0.0
-    peaks = clipped = 0
+    peaks = clipped = highlights = shadows = 0
+    margin = diagnostics.margin if diagnostics else 3
     luma = np.asarray([LUMA], dtype=np.float32)
     blocks = []
     for top in range(0, h, 256):
         bottom = min(top + 256, h)
-        start = max(0, top - 3)
-        region = slice(start, bottom + 3)
+        start = max(0, top - margin)
+        region = slice(start, bottom + margin)
         core = slice(top - start, bottom - start)
         ref = _unit(truth[region])
         rgb = _unit(image[region])
@@ -63,11 +65,16 @@ def _score(image: np.ndarray, truth: np.ndarray) -> dict:
         squared += cv2.norm(diff[core], cv2.NORM_L2SQR)
         # Measure endpoints after the same 16-bit rounding as the saved prediction.
         half_step = 0.5 / 65535
-        clipped += np.count_nonzero((rgb[core] <= half_step) & (ref[core] > 0))
-        clipped += np.count_nonzero((rgb[core] > 1 - half_step) & (ref[core] < 1))
+        dark, bright = rgb[core] <= half_step, rgb[core] > 1 - half_step
+        shadows += np.count_nonzero(dark)
+        highlights += np.count_nonzero(bright)
+        clipped += np.count_nonzero(dark & (ref[core] > 0))
+        clipped += np.count_nonzero(bright & (ref[core] < 1))
 
         # Use the same reference peak criterion for both images, even for erased stars.
         y = cv2.transform(ref, luma)
+        if diagnostics:
+            diagnostics.update(rgb, cv2.transform(rgb, luma), y, region, core)
         mask = (y[core] == cv2.dilate(y, None)[core]) & (_contrast(y)[core] > 0.04)
         peaks += np.count_nonzero(mask)
         if mask.any():
@@ -85,7 +92,9 @@ def _score(image: np.ndarray, truth: np.ndarray) -> dict:
                 low_frequency_rgb_mae=np.abs(coarse).mean(dtype=np.float64),
                 rgb_gradient_mae=gradient / edges if edges else None,
                 false_clip_fraction=clipped / truth.size,
-                star_peak_pixels=int(peaks), star_contrast_mae=star_error / peaks if peaks else None)
+                highlight_clip_fraction=highlights / truth.size, shadow_clip_fraction=shadows / truth.size,
+                star_peak_pixels=int(peaks), star_contrast_mae=star_error / peaks if peaks else None,
+                **(diagnostics.result() if diagnostics else {}))
 
 
 def _compare(path, model, device, tile, halo):

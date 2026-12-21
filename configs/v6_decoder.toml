@@ -1,0 +1,69 @@
+task = "v6"
+stage = "decoder"
+init_from = "../runs/v6-adapter/best_ema.pt"
+run = "../runs/v6-decoder"
+split = "rgb.toml"
+# Replace validation only. All M45 views belong to one field; LBN777 stays unseen.
+val = [
+  "../res/denoise/M78",
+  "../res/M45 昴星团",
+  "../res/M45 昴星团 IMG_8555",
+  "../res/denoise/M45/RGB",
+]
+width = 32
+patch = 512
+batch = 1
+accumulate = 4
+steps = 200
+epochs = 10
+val_patches = 32
+seed = 44
+lr = 0.000001
+scheduler = "cosine"
+min_lr = 0.0000001
+warmup_epochs = 1
+ema_decay = 0.995
+grad_clip = 1.0
+grad_interval = 50
+patience = 3
+device = "auto"
+low_freq_weight = 1.0
+sky_bias_weight = 0.5
+ring_weight = 0.3
+psf_weight = 0.05
+faint_weight = 0.1
+faint_floor = 0.75
+chroma_weight = 0.6
+star_weight = 0.15
+wavelet_weight = 0.25
+# Both global mappings are frozen. Their error remains visible as val_tone.
+tone_weight = 0.0
+
+grade_b = [
+  "../res/B33 马头星云与 NGC 2024 火焰星云",
+  "../res/IC 1805 心脏星云",
+  "../res/IC 2118 女巫头星云",
+  "../res/IC 405 火焰之星星云",
+  "../res/IC 405 火焰之星星云 IMG_8549",
+  "../res/IC 405 火焰之星星云 IMG_8556",
+  "../res/IC 405 火焰之星星云 IMG_8562",
+  "../res/IC 405 火焰之星星云与 IC 410 蝌蚪星云",
+  "../res/IC 410 蝌蚪星云",
+  "../res/IC 443 水母星云",
+  "../res/IC 63 仙后座幽灵星云",
+  "../res/M33 三角座星系",
+  "../res/M33 三角座星系 IMG_8557",
+  "../res/M42 猎户座大星云",
+  "../res/M42 猎户座大星云 IMG_8559",
+  "../res/M45 昴星团",
+  "../res/M45 昴星团 IMG_8555",
+  "../res/NGC 1491 化石足迹星云",
+  "../res/NGC 1499 加州星云",
+  "../res/NGC 2174 猴头星云",
+  "../res/NGC 2237 玫瑰星云",
+  "../res/NGC 2359 雷神头盔星云",
+  "../res/NGC 7380 巫师星云",
+  "../res/Sh2-157 龙虾钳星云",
+  "../res/Sh2-157 龙虾钳星云与 NGC 7635 气泡星云",
+  "../res/Sh2-171 NGC 7822 与 Ced 214",
+]

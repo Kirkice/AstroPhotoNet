@@ -1,4 +1,5 @@
 import argparse
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -7,14 +8,15 @@ import numpy as np
 import torch
 
 from sirlimax.denoise import load_denoiser, predict_png, train_png
-from sirlimax.images import write_cv
+from sirlimax.images import read_cv, write_cv
 from sirlimax.joint import JOINT, WAVELET_JOINT, JointRestorer
 from sirlimax.masks import MASK_VERSION
 from sirlimax.model import PNG_PREPROCESSING
 from sirlimax.train_config import resolve_training_args
-from sirlimax.v6 import ARCHITECTURE, BASELINE
+from sirlimax.v6 import ARCHITECTURE, BASELINE, LEGACY
 from sirlimax.v6.controls import BRANCHES, PRESETS, Strengths
 from sirlimax.v6.migration import migrate
+from sirlimax.v6.diagnostics import _limits, _touching, diagnose
 
 
 class AstroBeautyTests(unittest.TestCase):
@@ -36,6 +38,39 @@ class AstroBeautyTests(unittest.TestCase):
                           settings=dict(band_mode='RGB', width=4, train=['M45'], val=['M78']),
                           optimizer={'state': {}}, history=[{'epoch': 191}])
         torch.save(self.state, self.source)
+
+    def test_diagnostic_limits_and_directional_edges(self):
+        base = torch.tensor([.1, .9, .5, 0., 0.])
+        knee, deep = _limits(base, torch.tensor([-.08, .08, -.1, 0., -.1]))
+        self.assertEqual(knee.tolist(), [True, True, False, False, True])
+        self.assertEqual(deep.tolist(), [False, False, False, False, True])
+        edges = np.array([[3, 0], [2, 0]], np.uint8)
+        mask = np.array([[False, False], [True, True]])
+        self.assertEqual(_touching(edges, mask), 2)
+
+    def test_diagnostic_preserves_native_output_and_signed_float_residual(self):
+        migrate(self.source, self.output)
+        pair = self.root / 'nebula'
+        pair.mkdir()
+        rgb = np.random.default_rng(17).integers(0, 65536, (39, 53, 3), dtype=np.uint16)
+        for filename in ('light.png', 'truth.png'):
+            write_cv(pair / filename, rgb)
+        out = self.root / 'trace'
+        args = argparse.Namespace(pairs=[pair], checkpoint=self.output, output=out, device='cpu', tile=224, halo=96)
+        diagnose(args)
+        model = load_denoiser(self.output, self.cpu, 'v6')
+        expected = predict_png(model, pair / 'light.png', self.cpu, 224, 96)
+        folder = out / 'field-001'
+        np.testing.assert_array_equal(read_cv(folder / 'result.png'), np.rint(expected[..., ::-1]*65535))
+        np.testing.assert_array_equal(read_cv(folder / 'light.png'), rgb)
+        residual = np.load(folder / 'raw_rgb.npy')
+        self.assertLess(residual.min(), 0)
+        self.assertGreater(residual.max(), 0)
+        report = json.loads((out / 'report.json').read_text(encoding='utf8'))['fields'][0]
+        self.assertEqual(report['saturation']['all']['channels'], rgb.size)
+        self.assertEqual(report['versus_light']['added'], report['stages']['result']['hard'])
+        with self.assertRaisesRegex(ValueError, 'new output'):
+            diagnose(args)
 
     @torch.inference_mode()
     def test_direct_and_migrated_inference_keep_all_v4_weights_and_settings(self):
@@ -77,6 +112,54 @@ class AstroBeautyTests(unittest.TestCase):
                 whole = predict_png(native, path, self.cpu, 240, 96)
                 np.testing.assert_allclose(whole, expected, atol=3e-6, rtol=0)
 
+    @torch.no_grad()
+    def test_spatial_film_on_padded_edge_tiles_matches_one_field(self):
+        with torch.random.fork_rng(devices=[]):
+            torch.random.default_generator.manual_seed(37)
+            model = load_denoiser(self.source, self.cpu, 'v6')
+            model.disabled = frozenset({'scene', 'grade'})
+            model.spatial.quarter.weight.normal_(std=.5)
+            model.spatial.eighth.weight.normal_(std=.5)
+        path = self.root / 'gradient.png'
+        y, x = np.mgrid[:29, :43]
+        write_cv(path, np.stack((20 + 5*x, 50 + 4*y, 90 + x + y), -1).astype(np.uint8))
+        whole = predict_png(model, path, self.cpu, 240, 96)
+        calls = []
+        with model.spatial.register_forward_hook(lambda *_: calls.append(1)):
+            tiled = predict_png(model, path, self.cpu, 224, 96)
+        self.assertEqual(len(calls), 1)
+        np.testing.assert_allclose(tiled, whole, atol=3e-6, rtol=0)
+        model.disabled |= {'spatial'}
+        without = predict_png(model, path, self.cpu, 224, 96)
+        self.assertGreater(np.max(np.abs(tiled - without)), 1e-5)
+
+    @torch.no_grad()
+    def test_v64_transfer_is_lossless_and_only_adds_spatial_weights(self):
+        model = load_denoiser(self.source, self.cpu, 'v6')
+        model.scene.film.bias.fill_(.15)
+        model.scene.grade.bias[2] = .3
+        model.details.bias.fill_(-.6)
+        model.legacy_details = True
+        model.disabled = frozenset({'spatial'})
+        x = torch.rand((1, 19, 32, 48), generator=torch.Generator().manual_seed(32))
+        expected = model(x, knobs=Strengths(protect=0.))
+        weights = {k: v for k, v in model.state_dict().items() if not k.startswith('spatial.')}
+        state = {**self.state, 'task': 'v6', 'architecture': LEGACY, 'weights': weights}
+        torch.save(state, self.source)
+        upgraded = load_denoiser(self.source, self.cpu, 'v6')
+        torch.testing.assert_close(upgraded(x), expected, atol=0, rtol=0)
+        torch.testing.assert_close(upgraded(x, knobs=(1.,) * 8), expected, atol=0, rtol=0)
+        self.assertGreater((upgraded(x, knobs=Strengths()) - expected).abs().max().item(), 1e-6)
+        for patch, error in [
+            ({'architecture': ARCHITECTURE}, 'spatial.quarter.weight'),
+            ({'weights': model.state_dict()}, 'unexpected'),
+            ({'weights': {k: v for k, v in weights.items() if k != 'details.bias'}}, 'details.bias'),
+        ]:
+            with self.subTest(error=error):
+                torch.save({**state, **patch}, self.source)
+                with self.assertRaisesRegex(ValueError, error):
+                    load_denoiser(self.source, self.cpu, 'v6')
+
     def test_rejects_incompatible_metadata_and_non_strict_weights_before_saving(self):
         weights = self.state['weights']
         missing = weights.copy()
@@ -115,6 +198,7 @@ class AstroBeautyTests(unittest.TestCase):
         x = torch.rand((1, 19, 32, 48), generator=torch.Generator().manual_seed(51))
         base = model(x)
         model.details.bias.fill_(0.7)
+        model.details.bias[-3] = -1.  # Faint-star protection limits negative flux.
         model.scene.grade.bias[2] = 0.5
         model.scene.routing.bias[0] = 1.0
         model.priors.weight.fill_(0.02)
@@ -130,8 +214,8 @@ class AstroBeautyTests(unittest.TestCase):
         write_cv(path, src)
         raw = predict_png(model, path, self.cpu, 64, 8, strengths=(0.,) * 8)
         np.testing.assert_array_equal(np.rint(raw * 65535), src[..., ::-1])
-        with self.assertRaisesRegex(ValueError, 'eight strengths'):
-            predict_png(model, path, self.cpu, 64, 8, strengths=(1.,) * 7 + (-1.,))
+        with self.assertRaisesRegex(ValueError, 'strengths'):
+            predict_png(model, path, self.cpu, 64, 8, strengths=Strengths(protect=-1.))
 
     def test_grade_exclusion_resume_and_joint_transfer(self):
         a, b, c, d = (self.root / n for n in 'abcd')
@@ -157,6 +241,7 @@ class AstroBeautyTests(unittest.TestCase):
         for key, value in self.state['weights'].items():
             torch.testing.assert_close(state['weights'][key], value, atol=0, rtol=0)
         self.assertGreater(state['weights']['priors.weight'].abs().max().item(), 0)
+        self.assertGreater(state['weights']['spatial.quarter.weight'].abs().max().item(), 0)
         self.assertEqual(state['metrics']['val_ms_ssim'], 0.)
         train_png(args(init_from=None, resume=run / 'last.pt'))
         self.assertEqual(torch.load(run / 'last.pt', weights_only=True)['epoch'], 2)

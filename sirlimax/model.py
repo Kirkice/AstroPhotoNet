@@ -106,9 +106,10 @@ def check_tile(tile: int, halo: int) -> None:
 
 
 @torch.inference_mode()
-def predict_tiled(model: Callable[[torch.Tensor], torch.Tensor], source: np.ndarray, device: torch.device, tile: int, halo: int,
+def predict_tiled(model: Callable[..., torch.Tensor], source: np.ndarray, device: torch.device, tile: int, halo: int,
                   *, masks: tuple[np.ndarray, ...] = (),
-                  prepare_tile: Callable[[np.ndarray, int, int], np.ndarray] | None = None) -> np.ndarray:
+                  prepare_tile: Callable[[np.ndarray, int, int], np.ndarray] | None = None,
+                  tile_box: Callable[[int, int, int, int], torch.Tensor] | None = None) -> np.ndarray:
     check_tile(tile, halo)
     h, w, _ = source.shape
     core = tile - 2 * halo
@@ -128,7 +129,14 @@ def predict_tiled(model: Callable[[torch.Tensor], torch.Tensor], source: np.ndar
             if top or bottom or left or right:
                 patch = np.pad(patch, ((top, bottom), (left, right), (0, 0)), mode="edge")
             tensor = torch.from_numpy(np.ascontiguousarray(patch.transpose(2, 0, 1))).unsqueeze(0).to(device)
-            pred = model(tensor)[0].permute(1, 2, 0)
+            if tile_box is None:
+                prediction = model(tensor)
+            else:
+                # The tensor includes the padded halo. Clipping the box to the
+                # image would stretch the scene over every partial edge tile.
+                box = tile_box(y - halo, x - halo, tile, tile)[None].to(device)
+                prediction = model(tensor, box=box)
+            pred = prediction[0].permute(1, 2, 0)
             if y == 0 and x == 0:
                 result = np.empty((h, w, pred.shape[-1]), dtype=np.float32)
             hh, ww = min(core, h - y), min(core, w - x)

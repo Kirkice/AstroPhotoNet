@@ -12,20 +12,22 @@ from torch.utils.data import DataLoader
 
 from .data import Patches
 from .images import LUMA, read_finished
-from .joint import ASTRO_JOINT, JOINT, JOINT_VERSIONS, LEGACY_JOINT, JointRestorer, render_frame
+from .joint import (ASTRO_JOINT, JOINT, JOINT_VERSIONS, LEGACY_JOINT, WAVELET_JOINT,
+                    JointRestorer, proposal_penalty, render_frame)
 from .masks import EXPERTS, MASK_VERSION, read_rgb
 from .model import DENOISER, EXPERT, PNG_PREPROCESSING, ResidualUNet, predict_tiled
 from .png_data import PngPair, SceneInputs, png_field, tone_thumbnail
 from .psf import psf_loss
 from .tone import apply_tone
-from .train_config import png_band
+from .train_config import V6_DEFAULTS, png_band
 from .progress import save_progress
 from .wavelet import band_errors
 from .v5 import ARCHITECTURE as V5
 from .v5.model import AstroFusion
 from .v5.losses import objective, strengths_for
 from .v6.migration import load_v6
-from .v6 import ARCHITECTURE as V6
+from .v6 import ARCHITECTURE as V6, LEGACY as V6_LEGACY
+from .v6.optimization import Optimization
 from .v6.model import AstroBeauty
 from .v6.losses import objective as beauty_objective
 from .training import _save_checkpoint, get_device
@@ -52,6 +54,8 @@ def _checkpoint(path: Path, task: str) -> dict:
     if saved_task != task:
         raise ValueError(f"checkpoint task is {saved_task}, expected {task}")
     supported = JOINT_VERSIONS if task == "joint" else (architecture,)
+    if task == "v6":
+        supported = (V6, V6_LEGACY)
     if state.get("architecture") not in supported or state.get("preprocessing") != PNG_PREPROCESSING:
         raise ValueError(f"expected a train-png {task} checkpoint with matching architecture and preprocessing")
     if task != "full" and state.get("mask_version") != MASK_VERSION:
@@ -284,17 +288,14 @@ def _transition_error(diff, target):
 
 def _joint_terms(proposal, target, diff, args, terms):
     # Penalize excursions before the shoulder, where large corrections still have a gradient.
-    margin = 0.02
-    dark = (target.clamp_max(margin) - proposal).relu()
-    bright = (proposal - target.clamp_min(1 - margin)).relu()
-    clipping = (dark + bright).mean(_DIMS)
+    clipping = proposal_penalty(proposal, target).mean(_DIMS)
     low_freq = _low_frequency(diff)
     transition = _transition_error(diff, target)
     terms.update(low_freq=low_freq, clipping=clipping, transition=transition)
     terms["loss"] = terms["loss"] + args.low_freq_weight * (low_freq + transition) + clipping
 
 
-def _epoch(model, loader, device, args, epoch, optimizer=None):
+def _epoch(model, loader, device, args, epoch, optimizer=None, optimization=None):
     training = optimizer is not None
     model.train(training)
     expert = args.task in EXPERTS
@@ -327,8 +328,12 @@ def _epoch(model, loader, device, args, epoch, optimizer=None):
                 if args.task == "v5":
                     prediction, proposal = model(source, scene, auxiliary[2], knobs)
                 elif args.task == "v6":
-                    frame, thumb, reference, confidence = (t.to(device) for t in auxiliary)
-                    prediction, mapped = model(source, frame=frame, thumb=thumb, return_tone=True)
+                    frame, thumb, reference, confidence, box = (t.to(device) for t in auxiliary)
+                    outputs = model(source, frame=frame, thumb=thumb, box=box, return_tone=True,
+                                    return_baseline=True, return_proposal=bool(args.clipping_weight))
+                    prediction, mapped, baseline = outputs[:3]
+                    proposal = outputs[3] if args.clipping_weight else None
+                    del outputs
                 elif args.task == "joint":
                     prediction, proposal = model(source, controls=controls, return_proposal=True)
                 else:
@@ -337,7 +342,8 @@ def _epoch(model, loader, device, args, epoch, optimizer=None):
                 terms = objective(source, target, prediction, proposal, auxiliary, scene, knobs, args, style_only)
                 diff = prediction - target
             elif args.task == "v6":
-                terms = beauty_objective(source, target, prediction, confidence, mapped, reference, args)
+                terms = beauty_objective(source, target, prediction, confidence, mapped, reference, args,
+                                         baseline=baseline, proposal=proposal)
                 diff = prediction - target
             elif expert:
                 terms = _expert_loss(prediction, source, target, args)
@@ -364,9 +370,18 @@ def _epoch(model, loader, device, args, epoch, optimizer=None):
             loss = terms["loss"]
             if training:
                 start = (step - 1) // accumulation * accumulation
+                if optimization:
+                    if step == start + 1:
+                        optimization.observe(terms)
+                    if optimization.balance_ratio:
+                        loss = optimization.balanced_loss(terms)
+                        terms["optimized_loss"] = loss
                 (loss.mean() / min(accumulation, len(loader) - start)).backward()
                 if step % accumulation == 0 or step == len(loader):
-                    optimizer.step()
+                    if optimization:
+                        optimization.step(optimizer)
+                    else:
+                        optimizer.step()
             with torch.no_grad():
                 rgb = source[:, :3]
                 if expert:
@@ -391,6 +406,8 @@ def _epoch(model, loader, device, args, epoch, optimizer=None):
     prefix = "train" if training else "val"
     values = (totals / len(loader.dataset)).tolist()
     record = dict(zip((f"{prefix}_{key}" for key in terms), values))
+    if optimization:
+        record.update(optimization.diagnostics())
     if not training:
         record["baseline_val_mae"] = record.pop("val_baseline")
     return record, preview
@@ -418,6 +435,39 @@ def _ancestry(settings, val_fields):
     return seen, sorted(set(settings["val"] + settings.get("ancestor_val", [])))
 
 
+def _upgrade_v6(state, model):
+    # The new spatial adapter follows the old adapters, but precedes the
+    # backbone optimizer group. Preserve every existing AdamW parameter id.
+    groups = state["optimizer"]["param_groups"]
+    start = sum(len(g["params"]) for g in groups)
+    for index, (key, parameter) in enumerate(model.spatial.named_parameters()):
+        state["weights"]["spatial." + key] = parameter.detach()
+        groups[0]["params"].append(start + index)
+
+
+def _ema_checkpoint(checkpoint):
+    # EMA is an inference/transfer artifact; its weights must never be paired
+    # with the live network's AdamW moments.
+    fields = ("architecture", "preprocessing", "settings", "task", "mask_version", "width", "epoch", "metrics")
+    return dict(weights=checkpoint["ema"], **{k: checkpoint[k] for k in fields})
+
+
+def _validate_fields(model, loaders, device, args, epoch):
+    """Give each sky field one vote, regardless of frame size or repeat captures."""
+    if len(loaders) == 1:
+        return _epoch(model, next(iter(loaders.values())), device, args, epoch)
+    totals, by_field, preview = {}, {}, None
+    for field, loader in loaders.items():
+        scores, sample = _epoch(model, loader, device, args, epoch)
+        if preview is None:
+            preview = sample
+        for key, value in scores.items():
+            totals[key] = totals.get(key, 0.) + value / len(loaders)
+        by_field[f"val_field_{field}_loss"] = scores["val_loss"]
+        by_field[f"val_field_{field}_mae"] = scores["val_mae"]
+    return totals | by_field, preview
+
+
 def train_png(args) -> None:
     if args.patch % 8 or min(args.epochs, args.steps, args.patch, args.batch, args.val_patches) < 1:
         raise ValueError("training sizes must be positive and --patch must be divisible by 8")
@@ -440,7 +490,7 @@ def train_png(args) -> None:
                         band_mode=png_band(args.train[0]))
         if previous and previous["architecture"] in (LEGACY_JOINT, ASTRO_JOINT):
             previous["settings"]["wavelet_weight"] = args.wavelet_weight
-        if previous and previous["architecture"] not in (JOINT, V5, V6):
+        if previous and previous["architecture"] in (LEGACY_JOINT, ASTRO_JOINT, WAVELET_JOINT):
             previous["settings"]["tone_weight"] = args.tone_weight
     style = set()
     if args.task == "v5":
@@ -450,6 +500,15 @@ def train_png(args) -> None:
         if previous and ("optimizer" not in previous or "history" not in previous):
             raise ValueError("use --init-from, not --resume, for V6 inference weights")
         settings.update(grades=args.grades, disable=sorted(set(args.disable)))
+        settings.update({k: getattr(args, k) for k in V6_DEFAULTS if k != "grad_interval" or args.balance_ratio})
+        if previous:
+            for key in ("sky_bias_weight", "ring_weight", "continuity_weight", "wavelet_guard",
+                        "clipping_weight", "continuity_max_scale", "balance_ratio"):
+                previous["settings"].setdefault(key, V6_DEFAULTS[key])
+        if previous and previous["architecture"] == V6_LEGACY:
+            for key in V6_DEFAULTS:
+                if key in settings:
+                    previous["settings"][key] = settings[key]
     if args.task in ("v5", "v6"):
         settings.update(stage=args.stage, accumulate=args.accumulate, batch=args.batch, steps=args.steps,
                         ancestor_train=[], ancestor_val=[])
@@ -457,7 +516,8 @@ def train_png(args) -> None:
             for key in ("ancestor_train", "ancestor_val"):
                 settings[key] = previous["settings"][key]
     if previous and previous["settings"] != settings:
-        changed = [k for k, v in settings.items() if previous["settings"][k] != v]
+        changed = sorted(k for k in previous["settings"].keys() | settings.keys()
+                         if previous["settings"].get(k) != settings.get(k))
         raise ValueError(f"resume settings differ: {', '.join(changed)}")
     same_run = previous is not None and args.resume.resolve() == (args.run / "last.pt").resolve()
     if args.run.exists() and not same_run:
@@ -470,10 +530,12 @@ def train_png(args) -> None:
             model = AstroBeauty(width)
         else:
             model = load_v6(args.init_from)
+            model.legacy_details = False
             if model.width != width:
                 raise ValueError("init_from requires a matching V6 width")
             settings["ancestor_train"], settings["ancestor_val"] = _ancestry(model.png_settings, val_fields)
         model.disabled = frozenset(args.disable)
+        model.wavelet_guard = args.wavelet_guard
     else:
         model = _restorer(width, architecture)
     if args.task == "v5":
@@ -490,8 +552,21 @@ def train_png(args) -> None:
     holdout = pairs(args.val, False)
     crops = Patches(fit, args.patch, args.steps * args.batch, args.seed, True)
     training = DataLoader(crops, batch_size=args.batch)
-    validation = DataLoader(Patches(holdout, args.patch, args.val_patches, args.seed, False), batch_size=args.batch)
-    if args.task == "v6":
+    decoder = args.task == "v6" and args.stage in ("decoder", "decoder2")
+    fields = {}
+    for field, pair in zip(val_fields, holdout):
+        fields.setdefault(field if decoder else "all", []).append(pair)
+    validation = {field: DataLoader(Patches(pairs, args.patch, args.val_patches, args.seed, False),
+                                    batch_size=args.batch) for field, pairs in fields.items()}
+    if decoder:
+        # Freeze the shared scene encoder too: a frozen grade head alone still
+        # changes color when the upstream embedding changes.
+        model.requires_grad_(False)
+        depth = 2 if args.stage == "decoder2" else 1
+        trainable = model.up[-depth:]
+        trainable.requires_grad_(True)
+        optimizer = torch.optim.AdamW(trainable.parameters(), lr=args.lr)
+    elif args.task == "v6":
         backbone = set(model.backbone())
         groups = [dict(params=[p for p in model.parameters() if p not in backbone])]
         if args.stage == "adapter":
@@ -504,7 +579,11 @@ def train_png(args) -> None:
     else:
         optimizer = torch.optim.AdamW((p for p in model.parameters() if p.requires_grad), lr=args.lr)
     history = []
+    optimization = None
+    legacy_v6 = args.task == "v6" and previous is not None and previous["architecture"] == V6_LEGACY
     if previous:
+        if legacy_v6:
+            _upgrade_v6(previous, model)
         if args.task == "joint" and previous["architecture"] != JOINT:
             # Each generation appends a module. Install only those absent in
             # the saved generation; keep strict checks and AdamW order for the rest.
@@ -516,14 +595,29 @@ def train_png(args) -> None:
                     params.append(len(params))
         model.load_state_dict(previous["weights"])
         optimizer.load_state_dict(previous["optimizer"])
-        if args.override_lr:
+        if args.override_lr and args.task != "v6":
             for group in optimizer.param_groups:
                 group["lr"] = args.lr * group.get("lr_ratio", 1)
         history = previous["history"]
-        del previous
+    if args.task == "v6":
+        optimization = Optimization(model, args, None if legacy_v6 else previous)
+    ema = optimization.ema if optimization else None
+    ema_best = min((row for row in history if "ema_val_loss" in row),
+                   key=lambda row: row["ema_val_loss"], default=None)
+    saved_average = None
+    if ema_best:
+        if ema_best == history[-1]:
+            saved_average = _ema_checkpoint(previous)
+        else:
+            saved_average = _checkpoint(args.resume.parent / "best_ema.pt", args.task)
+            if saved_average["metrics"] != ema_best:
+                raise ValueError("best_ema.pt does not match the validation history in the resume checkpoint")
+    del previous
     # Retain epoch numbering and AdamW state from older joint checkpoints,
     # but never select best.pt or early-stop against a different objective.
     comparable = history
+    if args.task == "v6":
+        comparable = (row for row in history if "optimizer_updates" in row)
     if args.task == "joint" and history:
         comparable = (row for row in history if "val_tone" in row)
         if "val_tone" not in history[-1]:
@@ -534,18 +628,33 @@ def train_png(args) -> None:
         if best_path != args.resume and _checkpoint(best_path, args.task)["metrics"] != best:
             raise ValueError("best.pt does not match the validation history in the resume checkpoint")
     args.run.mkdir(parents=True, exist_ok=same_run)
+    if saved_average and (not same_run or ema_best == history[-1]):
+        _save_checkpoint(args.run / "best_ema.pt", saved_average)
+    del saved_average
     if best and best_path.resolve() != (args.run / "best.pt").resolve():
         tmp = args.run / "best.pt.tmp"
         shutil.copyfile(best_path, tmp)
         tmp.replace(args.run / "best.pt")
+    if decoder:
+        if not history:
+            baseline, _ = _validate_fields(model, validation, device, args, 0)
+        else:
+            baseline = history[-1]["initial_validation"]
     with (args.run / "metrics.jsonl").open("w", encoding="utf-8") as metrics:
         for record in history:
             metrics.write(json.dumps(record) + "\n")
         for epoch in range(len(history) + 1, len(history) + args.epochs + 1):
             crops.epoch = epoch - 1
-            train_stats, _ = _epoch(model, training, device, args, epoch, optimizer)
-            val_stats, preview = _epoch(model, validation, device, args, epoch)
+            train_stats, _ = _epoch(model, training, device, args, epoch, optimizer, optimization)
+            val_stats, preview = _validate_fields(model, validation, device, args, epoch)
             record = dict(epoch=epoch, lr=optimizer.param_groups[0]["lr"], **train_stats, **val_stats)
+            if optimization:
+                record["optimizer_updates"] = optimization.schedule.updates
+            if decoder:
+                record["initial_validation"] = baseline
+            if ema is not None:
+                averaged, _ = _validate_fields(ema, validation, device, args, epoch)
+                record.update({"ema_" + k: v for k, v in averaged.items() if k.startswith("val_")})
             msg = json.dumps(record, allow_nan=False)
             history.append(record)
             checkpoint = dict(architecture=architecture, preprocessing=PNG_PREPROCESSING, settings=settings,
@@ -553,6 +662,11 @@ def train_png(args) -> None:
                               history=history, metrics=record)
             if args.task != "full":
                 checkpoint.update(task=args.task, mask_version=MASK_VERSION)
+            if optimization:
+                checkpoint.update(optimization.state_dict())
+            if ema is not None and (ema_best is None or record["ema_val_loss"] < ema_best["ema_val_loss"]):
+                ema_best = record
+                _save_checkpoint(args.run / "best_ema.pt", _ema_checkpoint(checkpoint))
             save_progress(args.run, history, *preview)
             _save_checkpoint(args.run / "last.pt", checkpoint)
             if best is None or record["val_loss"] < best["val_loss"]:
@@ -561,6 +675,7 @@ def train_png(args) -> None:
             metrics.write(msg + "\n")
             metrics.flush()
             print(msg, flush=True)
-            if args.patience and epoch - best["epoch"] >= args.patience:
-                print(f"Early stop: best validation loss at epoch {best['epoch']}", file=sys.stderr)
+            improved = max(best["epoch"], ema_best["epoch"]) if ema_best else best["epoch"]
+            if args.patience and epoch - improved >= args.patience:
+                print(f"Early stop: last validation improvement at epoch {improved}", file=sys.stderr)
                 break

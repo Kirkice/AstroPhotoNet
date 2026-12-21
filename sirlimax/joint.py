@@ -24,7 +24,7 @@ def _tone_grid(delta):
     return grid
 
 
-def _project(rgb, delta, grid, denoise=1.):
+def _project(rgb, delta, grid, denoise=1., *, trace=None, core=None):
     # The fourth plane is a signed luminance detail change, not a tone estimate.
     detail = delta[:, 3:4] if delta.size(1) == 4 else 0
     delta = delta[:, :3]
@@ -40,10 +40,21 @@ def _project(rgb, delta, grid, denoise=1.):
 
     # Constrain detail by evidence in the source, not by the learned mask boundary.
     limit = 0.001 + 0.65 * highpass(rgb).abs()
-    high = limit * torch.tanh(highpass(delta) / limit)
+    gain = torch.tanh(highpass(delta) / limit)
+    high = limit * gain
     if denoise != 1:
         high = high * denoise
+    if trace is not None:
+        trace.projection(tone, high, gain, core)
     return tone + high + detail
+
+
+def proposal_penalty(proposal, target):
+    """Keep a differentiable path back from out-of-gamut pre-shoulder RGB."""
+    margin = 0.02
+    dark = (target.clamp_max(margin) - proposal).relu()
+    bright = (proposal - target.clamp_min(1 - margin)).relu()
+    return dark + bright
 
 
 def _render(rgb, correction):
@@ -52,7 +63,7 @@ def _render(rgb, correction):
     return torch.lerp(rgb, bounded, 0.9).clamp(0, 1)
 
 
-def _project_stripes(source, delta, device, denoise=1.):
+def _project_stripes(source, delta, device, denoise=1., *, trace=None):
     """Build one tone grid after stitching the raw residuals. Bound GPU memory by rows."""
     residual = torch.from_numpy(delta).permute(2, 0, 1)[None]
     grid = _tone_grid(residual[:, :3]).to(device)
@@ -65,8 +76,8 @@ def _project_stripes(source, delta, device, denoise=1.):
         rgb = np.divide(source[start:end], maximum, dtype=np.float32, order="C")
         rgb = torch.from_numpy(rgb).permute(2, 0, 1)[None].to(device)
         section = grid[:, :, start // _STEP:(end + _STEP - 1) // _STEP]
-        correction = _project(rgb, residual[:, :, start:end].to(device), section, denoise)
         core = slice(y - start, y - start + rows)
+        correction = _project(rgb, residual[:, :, start:end].to(device), section, denoise, trace=trace, core=core)
         yield slice(y, min(h, y + rows)), rgb[:, :, core], correction[:, :, core]
 
 
@@ -166,7 +177,7 @@ class JointRestorer(nn.Module):
         half = self.half_res(full)
         quarter = self.quarter_res(half) + self.context(x[:, 6:9])
         if film is not None:
-            enc, mid, dec = film.split([2 * t * full.size(1) for t in (3, 4, 3)], dim=1)
+            enc, mid, dec = film
             quarter = _modulate(quarter, enc)
         features = self.bottleneck(quarter)
         if film is not None:

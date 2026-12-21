@@ -144,12 +144,13 @@
                     autocomplete="off"
                     placeholder="denoise-rgb"
                 /></label>
-                <div id="v5Fields" hidden>
+                <div id="stageFields" hidden>
                   <label>训练阶段<select name="stage"></select></label>
                   <label>初始化<select name="init_from"><option value="">从头训练</option></select></label>
                   <label>梯度累积<input name="accumulate" type="number" min="1" step="1" required /></label>
                 </div>
                 <div id="fields"></div>
+                <button id="openV6" type="button" class="secondary wide" aria-haspopup="dialog" hidden></button>
                 <div class="fixed">优化器 <b>AdamW</b></div>
                 <p id="output"></p>
               </div>
@@ -206,11 +207,57 @@
           <button data-filter="SHO">SHO</button><button data-filter="L">亮度</button>
         </div>
         <p id="styleHint" hidden>将精修参考图标为伪标签，只学习低频光影和色彩，不以其细节为真值。训练和验证均适用。</p>
+        <p id="gradeHint" hidden>V6 · A 全部监督，B 按局部结构一致性加权，C 只学习颜色和色调。选择「不使用」可排除图像对。</p>
         <div id="gallery"></div>
         <p id="root"></p>
         <div class="row libraryFooter">
           <span id="libraryCounts"></span><button class="primary" id="confirmPairs">完成</button>
         </div>
+      </dialog>
+      <dialog id="v6Panel" aria-labelledby="v6Title">
+        <form id="v6Options" method="dialog">
+          <div class="row">
+            <h2 id="v6Title">AstroBeauty V6 · 训练参数</h2>
+            <button type="button" class="close" aria-label="关闭训练参数">×</button>
+          </div>
+          <fieldset>
+            <legend>学习率调度</legend>
+            <label>调度方式<select name="scheduler">
+              <option value="cosine">余弦退火</option>
+              <option value="constant">恒定</option>
+            </select></label>
+            <label>预热轮数<input name="warmup_epochs" type="number" min="0" required /></label>
+            <label>最低学习率<input name="min_lr" type="number" min="0" step="any" required /></label>
+          </fieldset>
+          <fieldset>
+            <legend>权重平均与梯度</legend>
+            <label>EMA 衰减<input name="ema_decay" type="number" min="0" step="any" required /></label>
+            <label>梯度裁剪阈值<input name="grad_clip" type="number" min="0" step="any" required /></label>
+            <label>梯度采样间隔<input name="grad_interval" type="number" min="0" required /></label>
+            <p>设为 0 可分别关闭。EMA 衰减须小于 1；每更新指定次数的权重，采样一次各项损失的梯度贡献。</p>
+          </fieldset>
+          <fieldset>
+            <legend>星点保护</legend>
+            <label>PSF 形态权重<input name="psf_weight" type="number" min="0" step="any" required /></label>
+            <label>暗星损失权重<input name="faint_weight" type="number" min="0" step="any" required /></label>
+            <label>暗星亮度保留比例<input name="faint_floor" type="number" min="0" max="1" step="any" required /></label>
+            <label>星点暗环权重<input name="ring_weight" type="number" min="0" step="any" required /></label>
+            <label>天空低频偏差权重<input name="sky_bias_weight" type="number" min="0" step="any" required /></label>
+          </fieldset>
+          <fieldset>
+            <legend>星云渐变保护</legend>
+            <label>小波增益保护<input name="wavelet_guard" type="number" min="0" max="1" step="any" required /></label>
+            <label>限制前越界权重<input name="clipping_weight" type="number" min="0" step="any" required /></label>
+            <label>星云渐变连续性权重<input name="continuity_weight" type="number" min="0" step="any" required /></label>
+            <label>渐变最大尺度 (px)<input name="continuity_max_scale" type="number" min="0" max="128" required /></label>
+            <label>渐变 / 低频梯度目标<input name="balance_ratio" type="number" min="0" max="1" step="any" required /></label>
+            <p>尺度选 2、4、8、16、32、64、128；0 沿用 2、8。梯度目标设为 0 关闭平衡，否则需启用梯度采样及两项损失。</p>
+          </fieldset>
+          <fieldset id="branches">
+            <legend>禁用分支</legend>
+          </fieldset>
+          <div class="controls"><button class="primary">完成</button></div>
+        </form>
       </dialog>
       <dialog id="layerPanel" class="blue" aria-labelledby="layerTitle">
         <div class="layerToolbar">
@@ -290,6 +337,21 @@
             <section class="panel">
               <h2>验证集平均绝对误差</h2>
               <canvas id="mae" aria-label="预测与未处理基准的 MAE"></canvas>
+              <output class="tooltip" hidden></output>
+            </section>
+          </div>
+          <div class="charts" id="v6Charts" hidden>
+            <section class="panel">
+              <h2>学习率曲线</h2>
+              <canvas id="learningRate" aria-label="每轮学习率"></canvas>
+              <output class="tooltip" hidden></output>
+            </section>
+            <section class="panel" id="gradientPanel">
+              <div class="row">
+                <h2>损失项梯度贡献</h2>
+                <select id="gradientTerm" aria-label="损失项"></select>
+              </div>
+              <canvas id="gradient" aria-label="梯度贡献采样"></canvas>
               <output class="tooltip" hidden></output>
             </section>
           </div>

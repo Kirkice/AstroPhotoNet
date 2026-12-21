@@ -7,7 +7,7 @@ import torch
 from ..joint import JOINT
 from ..masks import MASK_VERSION
 from ..model import PNG_PREPROCESSING
-from . import ARCHITECTURE, BASELINE
+from . import ARCHITECTURE, BASELINE, LEGACY
 from .model import AstroBeauty
 
 
@@ -16,7 +16,8 @@ def load_v6(path: Path, *, v4_only: bool = False) -> AstroBeauty:
     if not isinstance(state, dict):
         raise ValueError("expected a PNG checkpoint dictionary")
     signature = state.get("task"), state.get("architecture")
-    if signature != ("joint", JOINT) and (v4_only or signature not in (("v6", BASELINE), ("v6", ARCHITECTURE))):
+    native = signature[0] == "v6" and signature[1] in (BASELINE, LEGACY, ARCHITECTURE)
+    if signature != ("joint", JOINT) and (v4_only or not native):
         expected = "joint V4" if v4_only else "joint V4 or AstroBeauty V6"
         raise ValueError(f"checkpoint task and architecture must match {expected}")
     if state.get("preprocessing") != PNG_PREPROCESSING or state.get("mask_version") != MASK_VERSION:
@@ -35,20 +36,24 @@ def load_v6(path: Path, *, v4_only: bool = False) -> AstroBeauty:
         with torch.device("meta"):
             model = AstroBeauty(width)
     else:
-        # V6.0 contained exactly the V4 parameters. Only the new branches
-        # may be absent; a damaged native V6.4 file must never be upgraded.
+        # V6.0 had just the V4 parameters. V6.4 already had every adapter
+        # except Spatial FiLM. Never repair a partial or mistagged checkpoint.
         model = AstroBeauty(width)
-        adapters = {k: v for k, v in model.state_dict().items()
-                    if k.startswith(("priors.", "scene.", "details."))}
+        prefixes = ("spatial.",) if signature[1] == LEGACY else ("priors.", "scene.", "details.", "spatial.")
+        adapters = {k: v for k, v in model.state_dict().items() if k.startswith(prefixes)}
         if adapters.keys() & weights.keys():
-            raise ValueError("unexpected V6 adapter in baseline checkpoint")
+            raise ValueError("unexpected V6 adapter in older checkpoint")
         weights = {**weights, **adapters}
     try:
         model.load_state_dict(weights, strict=True, assign=True)
     except RuntimeError as exc:
         raise ValueError(f"incompatible AstroBeauty weights: {exc}") from exc
     model.png_settings = settings
+    model.legacy_details = signature[1] == LEGACY
     model.disabled = frozenset(settings.get("disable", ()))
+    model.wavelet_guard = settings.get("wavelet_guard", 0.)
+    if not 0 <= model.wavelet_guard <= 1:
+        raise ValueError("invalid checkpoint wavelet_guard")
     model.band_mode = settings["band_mode"]
     return model.float()
 

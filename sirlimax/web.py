@@ -26,9 +26,10 @@ from .fusion import fuse_image
 from .masks import EXPERTS, MASK_VERSION
 from .model import EXPERT, PNG_PREPROCESSING
 from .png_data import SEESTAR_NAME, png_field
-from .train_config import (_PNG_OPTIONS, _V5_DEFAULTS, png_band, resolve_training_args,
-                           validate_png_task, validate_v5_options)
+from .train_config import (V6_DEFAULTS, _PNG_OPTIONS, _V5_DEFAULTS, png_band, resolve_training_args,
+                           validate_png_task, validate_v5_options, validate_v6_options)
 from .training import get_device
+from .v6.controls import BRANCHES
 
 STATIC = Path(__file__).with_name('static')
 _DEFAULT_ROOT = Path(__file__).resolve().parents[1] / 'res' / 'denoise'
@@ -141,22 +142,27 @@ class Dashboard:
         self.pairs = discover(self.root)
         self.roles = {}
         self.suggested_name = None
-        if args.task == 'v5':
+        if args.task in ('v5', 'v6'):
             # Checkpoints compare ordered splits. Match the TOML order even when
             # the gallery is sorted differently, so CLI and web resumes agree.
             ids = {_pair_folder(self.root, key).resolve(): key for key in self.pairs}
             for role, paths in (('train', args.train), ('val', args.val)):
                 for path in paths:
                     if path not in ids or self.pairs[ids[path]]['issue']:
-                        raise ValueError(f'配置中的 V5 图像对不可用：{path}')
+                        raise ValueError(f'配置中的 {args.task.upper()} 图像对不可用：{path}')
                     if ids[path] in self.roles:
-                        raise ValueError(f'重复的 V5 图像对：{path}')
+                        raise ValueError(f'重复的 {args.task.upper()} 图像对：{path}')
                     self.roles[ids[path]] = role
             for key in self.pairs:
                 self.roles.setdefault(key, 'off')
             self.options.update(stage=args.stage, accumulate=args.accumulate,
-                                init_from=str(args.init_from) if args.init_from else None,
-                                style_pairs=[ids[path] for path in args.style_pairs])
+                                init_from=str(args.init_from) if args.init_from else None)
+            if args.task == 'v5':
+                self.options['style_pairs'] = [ids[path] for path in args.style_pairs]
+            else:
+                self.options.update({key: getattr(args, key) for key in V6_DEFAULTS})
+                self.options.update(grades={ids[Path(path)]: grade for path, grade in args.grades.items()},
+                                    disable=args.disable)
             self.suggested_name = args.run.name
         else:
             for key in self.pairs:
@@ -218,14 +224,18 @@ class Dashboard:
         self._run(name)
         data = json.loads(self._meta(name).read_text(encoding='utf-8'))
         data['options'].setdefault('task', 'full')
+        if data['options']['task'] == 'v6':
+            for key in ('sky_bias_weight', 'ring_weight', 'continuity_weight', 'wavelet_guard',
+                        'clipping_weight', 'continuity_max_scale', 'balance_ratio'):
+                data['options'].setdefault(key, V6_DEFAULTS[key])
         for key in ('low_freq_weight', 'wavelet_weight', 'tone_weight'):
             data['options'].setdefault(key, _PNG_OPTIONS[key][0])
         if data['status'] in ('running', 'stopping') and data != self.active:
             data['status'] = 'interrupted'
         return data
 
-    def _best_checkpoints(self):
-        for path in sorted(self.runs.glob('*/best.pt')):
+    def _best_checkpoints(self, filename='best.pt'):
+        for path in sorted(self.runs.glob(f'*/{filename}')):
             if (NAME.fullmatch(path.parent.name) and not path.parent.is_symlink()
                     and not path.is_symlink() and path.is_file()):
                 yield path
@@ -233,6 +243,7 @@ class Dashboard:
     def _initializers(self):
         # Only the local TOML can authorize a checkpoint outside this runs directory.
         paths = {str(path): True for path in self._best_checkpoints()}
+        paths.update({str(path): True for path in self._best_checkpoints('best_ema.pt')})
         if configured := self.options.get('init_from'):
             paths[configured] = Path(configured).is_file()
         return paths
@@ -244,6 +255,7 @@ class Dashboard:
         return dict(root=str(self.root), runs=str(self.runs), pairs=list(self.pairs.values()), roles=self.roles,
                     options=self.options, devices=self.devices, device=str(get_device('auto')),
                     suggested_name=name, checkpoints=self._initializers(),
+                    v6_defaults=V6_DEFAULTS, branches=BRANCHES,
                     style_candidates=[key for key in self.pairs if SEESTAR_NAME.fullmatch(key)])
 
     def state(self, name):
@@ -273,8 +285,12 @@ class Dashboard:
             options, roles = data.get('options'), data.get('roles')
             if not isinstance(options, dict) or not isinstance(roles, dict):
                 raise ValueError('训练配置不完整')
-            v5 = options.get('task') == 'v5'
-            keys = _PNG_OPTIONS.keys() | _V5_DEFAULTS.keys() if v5 else _PNG_OPTIONS.keys()
+            task = options.get('task')
+            keys = _PNG_OPTIONS.keys()
+            if task == 'v5':
+                keys = keys | _V5_DEFAULTS.keys()
+            elif task == 'v6':
+                keys = keys | V6_DEFAULTS.keys() | {'stage', 'accumulate', 'init_from', 'grades', 'disable'}
             if options.keys() != keys:
                 raise ValueError('训练配置不完整')
             if resume:
@@ -287,6 +303,11 @@ class Dashboard:
                 roles = old['roles']
             elif folder.exists() or self._meta(name).exists():
                 raise ValueError('实验名已使用，请更名或选择续训')
+            elif task in ('v5', 'v6'):
+                # A JSON client can reorder object keys, notably numeric pair IDs.
+                if not roles.keys() <= self.roles.keys():
+                    raise ValueError('训练或验证数据不在目录中')
+                roles = {key: roles[key] for key in self.roles if key in roles}
             if options['device'] not in self.devices:
                 raise ValueError('设备不可用')
             for k, (default, _) in _PNG_OPTIONS.items():
@@ -320,15 +341,32 @@ class Dashboard:
                 cmd.extend(['--' + group, *paths])
             for k in _PNG_OPTIONS:
                 cmd.extend(['--' + k.replace('_', '-'), str(options[k])])
-            if v5:
+            if task == 'v5':
                 validate_v5_options(options)
                 styles = options['style_pairs']
                 if not isinstance(styles, list) or any(not isinstance(k, str) or k not in selected for k in styles):
                     raise ValueError('伪标签必须来自已选择的训练或验证数据')
-                cmd.extend(['--stage', options['stage'], '--accumulate', str(options['accumulate']), '--style-pairs'])
-                cmd.extend(selected[key] for key in styles)
+                cmd.extend(['--style-pairs', *(selected[key] for key in styles)])
+            elif task == 'v6':
+                validate_v6_options(options)
+                grades, disabled = options['grades'], options['disable']
+                if (not isinstance(grades, dict) or grades.keys() != selected.keys()
+                        or any(g not in ('A', 'B', 'C') for g in grades.values())):
+                    raise ValueError('每个已选择的训练或验证数据必须指定 A、B 或 C 级')
+                if not isinstance(disabled, list) or any(branch not in BRANCHES for branch in disabled):
+                    raise ValueError('无效的 V6 禁用分支')
+                if options['stage'] == 'adapter' and set(disabled) == set(BRANCHES):
+                    raise ValueError('adapter 阶段至少需要一个启用的分支')
+                for key in V6_DEFAULTS:
+                    cmd.extend(['--' + key.replace('_', '-'), str(options[key])])
+                for grade in ('B', 'C'):
+                    cmd.append('--grade-' + grade.lower())
+                    cmd.extend(path for key, path in selected.items() if grades[key] == grade)
+                cmd.extend(['--disable', *disabled])
+            if task in ('v5', 'v6'):
+                cmd.extend(['--stage', options['stage'], '--accumulate', str(options['accumulate'])])
                 init = options['init_from']
-                if init is not None and not resume:
+                if not resume and (task == 'v6' or init is not None):
                     if not isinstance(init, str) or not self._initializers().get(init):
                         raise ValueError('初始化权重不存在或不在允许的范围内')
                     cmd.extend(['--init-from', init])

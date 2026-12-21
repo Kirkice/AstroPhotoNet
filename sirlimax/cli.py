@@ -70,6 +70,16 @@ def _migrate_v6(args) -> None:
     migrate(args.source, args.output)
 
 
+def _diagnose_png(args) -> None:
+    from .v6.diagnostics import diagnose
+    diagnose(args)
+
+
+def _compare_png(args) -> None:
+    from .comparison import compare
+    compare(args)
+
+
 def _sr_flags(parser, standalone=False):
     parser.add_argument("--scale" if standalone else "--upscale", dest="upscale", type=float,
                         choices=SCALES, default=2 if standalone else 1)
@@ -106,12 +116,14 @@ def _denoise(args) -> None:
     supplied = {k for k in set(KNOBS) | set(beauty.KNOBS) if getattr(args, k) is not None}
     if (args.preset and args.preset not in presets) or supplied.difference(knobs) or (args.disable and not v6):
         raise ValueError(f"unsupported preset or controls for {args.task}")
+    model = load_denoiser(args.checkpoint, device, task=args.task)
     strengths = None
     if args.preset or supplied:
         defaults = presets[args.preset or "natural"]
+        if v6 and model.legacy_details and "protect" not in supplied:
+            knobs = knobs[:-1]  # Let the legacy model resolve its eight-control contract.
         strengths = tuple(getattr(args, key) if key in supplied else default
                           for key, default in zip(knobs, defaults))
-    model = load_denoiser(args.checkpoint, device, task=args.task)
     if args.disable:
         model.disabled = model.disabled.union(args.disable)
     result = predict_png(model, args.source, device, args.tile, args.halo, strengths=strengths)
@@ -236,7 +248,9 @@ def main() -> None:
                          help="V5/V6 adjustment preset (default natural)")
     denoise.add_argument("--disable", nargs="+", choices=beauty.BRANCHES, help="ablate V6 branches")
     for knob in sorted(set(KNOBS) | set(beauty.KNOBS)):
-        denoise.add_argument("--" + knob.replace("_", "-"), type=float, help=f"{knob} strength in [0, 1]")
+        help_text = ("V6 faint-star protection independent of shrink, in [0, 1]" if knob == "protect"
+                     else f"{knob} strength in [0, 1]")
+        denoise.add_argument("--" + knob.replace("_", "-"), type=float, help=help_text)
     denoise.add_argument("--output", type=Path, required=True)
     denoise.add_argument("--device", default="auto")
     _tile_flags(denoise)
@@ -252,6 +266,23 @@ def main() -> None:
     _tile_flags(evaluate_png)
     evaluate_png.set_defaults(halo=None)
     evaluate_png.set_defaults(run_command=evaluate)
+
+    diagnose = cmds.add_parser("diagnose-png", help="trace V6 RGB stages, gradient jumps and saturation")
+    diagnose.add_argument("--pairs", type=Path, nargs="+", required=True)
+    diagnose.add_argument("--checkpoint", type=Path, required=True)
+    diagnose.add_argument("--output", type=Path, required=True)
+    diagnose.add_argument("--device", default="auto")
+    _tile_flags(diagnose)
+    diagnose.set_defaults(run_command=_diagnose_png)
+
+    compare = cmds.add_parser("compare-png", help="compare V4, V6 and EMA weights on held-out RGB fields")
+    compare.add_argument("--pairs", type=Path, required=True, nargs="+", metavar="PAIR")
+    compare.add_argument("--model", required=True, action="append", nargs=2, metavar=("LABEL", "CHECKPOINT"),
+                         help="repeat for each joint V4 or V6 checkpoint, including best_ema.pt")
+    compare.add_argument("--output", type=Path, required=True, help="new directory for reports, frames and zooms")
+    compare.add_argument("--device", default="auto")
+    _tile_flags(compare)
+    compare.set_defaults(run_command=_compare_png)
 
     infer = cmds.add_parser("infer", help="enhance a linear FITS and save lossless 16-bit sRGB")
     infer.add_argument("--source", type=Path, required=True)

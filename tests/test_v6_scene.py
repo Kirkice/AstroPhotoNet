@@ -3,7 +3,7 @@ import unittest
 import torch
 
 from sirlimax.v6.color import GRADE_SIZE, grade_rgb, rgb_to_oklab
-from sirlimax.v6.scene import SceneEncoder
+from sirlimax.v6.scene import SceneEncoder, SpatialFiLM
 
 
 class SceneTests(unittest.TestCase):
@@ -11,24 +11,48 @@ class SceneTests(unittest.TestCase):
         with torch.random.fork_rng(devices=[]):
             torch.random.default_generator.manual_seed(9)
             scene = SceneEncoder(4)
-            film, routing, grade = scene(torch.rand(2, 3, 256, 256))
+            spatial = SpatialFiLM(4)
+            film, routing, grade, pyramid = scene(torch.rand(2, 3, 256, 256))
+            fields = spatial(*pyramid)
             rgb = torch.rand(2, 3, 16, 24)
         self.assertEqual(film.shape, (2, 80, 1, 1))
         self.assertEqual(routing.shape, (2, 3, 1, 1))
         self.assertEqual(grade.shape, (2, GRADE_SIZE))
-        for delta in (film, routing, grade):
+        self.assertEqual(pyramid[0].shape, (2, 128, 8, 8))
+        self.assertEqual(fields[0].shape, (2, 48, 16, 16))
+        self.assertEqual(fields[1].shape, (2, 32, 8, 8))
+        for delta in (film, routing, grade, *fields):
             self.assertEqual(delta.count_nonzero().item(), 0)
         rgb[..., 0] = 0
         rgb[..., 1] = 1
         rgb.requires_grad_()
         result = grade_rgb(rgb, grade)
         torch.testing.assert_close(result, rgb, rtol=0, atol=0)
-        (result.sum() + film.sum() + routing.sum()).backward()
+        local = spatial.sample(fields, None, 16, 24, film=film.split((24, 32, 24), 1))
+        (result.sum() + routing.sum() + sum(t.sum() for t in local)).backward()
         self.assertTrue(torch.isfinite(rgb.grad).all())
-        for head in (scene.film, scene.routing, scene.grade):
+        for head in (scene.film, scene.routing, scene.grade, spatial.quarter, spatial.eighth):
             grad = head.weight.grad
             self.assertTrue(torch.isfinite(grad).all())
-            self.assertTrue((grad.abs().sum(1) > 0).all())
+            self.assertTrue((grad.abs().flatten(1).sum(1) > 0).all())
+
+    def test_batched_film_uses_each_box_and_each_feature_stride(self):
+        def ramp(size):
+            axis = (torch.arange(size) + 0.5) / size
+            y, x = torch.meshgrid(axis, axis, indexing='ij')
+            return torch.stack((x, y)).expand(2, -1, -1, -1)
+
+        boxes = torch.tensor([[.125, .125, .625, .875], [.375, .25, .875, .75]])
+        fields = torch.cat((ramp(16), -ramp(16)), 1), ramp(8)
+        enc, mid, dec = SpatialFiLM.sample(fields, boxes, 32, 48)
+        torch.testing.assert_close(dec, -enc)
+        for stride, features in ((4, enc), (8, mid)):
+            h, w = 32 // stride, 48 // stride
+            x0, y0, x1, y1 = boxes[:, :, None, None].unbind(1)
+            x = x0 + (x1 - x0) * (torch.arange(w) + .5) / w
+            y = y0 + (y1 - y0) * (torch.arange(h)[:, None] + .5) / h
+            torch.testing.assert_close(features[:, 0], x.expand(-1, h, w))
+            torch.testing.assert_close(features[:, 1], y.expand(-1, h, w))
 
     def test_oklab_primaries_and_black_gradients(self):
         pixels = torch.cat((torch.eye(3), torch.zeros(3, 1)), dim=1)

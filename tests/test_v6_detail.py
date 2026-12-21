@@ -2,7 +2,8 @@ import unittest
 
 import torch
 
-from sirlimax.v6.detail import DetailHeads, contrast_delta, star_delta
+from sirlimax.v6.controls import strengths
+from sirlimax.v6.detail import DetailHeads, contrast_delta, guard_wavelet, star_delta
 
 
 def _star():
@@ -17,6 +18,25 @@ def _star():
 
 
 class DetailTests(unittest.TestCase):
+    def test_guard_reduces_new_steps_but_not_denoising_or_star_cores(self):
+        source = torch.zeros(3, 19, 32, 32)
+        source[1, :3, :, 16:] = .2
+        source[2, 5] = 1
+        detail = torch.zeros(3, 1, 32, 32)
+        detail[:, :, :, 16:] = .05
+        detail[1].neg_()
+        detail.requires_grad_()
+        result = guard_wavelet(source, detail, .8)
+        self.assertLess(result[0, 0, 0, 16] - result[0, 0, 0, 15], .04)
+        self.assertTrue((result[0] >= 0).all())
+        faint = guard_wavelet(source[:1], detail[:1] * .02, .8)
+        torch.testing.assert_close(faint, detail[:1] * .02, atol=1e-6, rtol=0)
+        torch.testing.assert_close(result.sum(), detail.sum())
+        torch.testing.assert_close(result[..., :15], detail[..., :15])
+        torch.testing.assert_close(result[1:], detail[1:])
+        result.sum().backward()
+        self.assertTrue(torch.isfinite(detail.grad).all())
+
     def test_zero_heads_exact_identity_and_all_gains_trainable(self):
         x = _star()
         x[:, :3] += torch.linspace(0, 0.1, x.size(3))
@@ -59,6 +79,24 @@ class DetailTests(unittest.TestCase):
         self.assertGreater(change[1, 12, 13], 0)
         self.assertLess(change[2, 12, 13], 0)
 
+    @torch.no_grad()
+    def test_low_snr_caps_sharpening_but_allows_smoothing(self):
+        x = torch.zeros(3, 19, 25, 27)
+        x[:, :3, 12, 13] = 1
+        x[:, 15] = torch.tensor([0., 0.1, 1.])[:, None, None]
+        # Even a high dust score should not bypass a lack of signal.
+        x[:, 16] = 1
+        heads = DetailHeads(1)
+        heads.weight.fill_(10)
+        features = torch.ones_like(x[:, :1])
+        boosted = heads(features, x)
+        legacy = heads(features, x, legacy=True)
+        self.assertTrue((boosted[0, :5] == 0).all())
+        self.assertLess(boosted[1, 0, 12, 13], legacy[1, 0, 12, 13])
+        self.assertLess(boosted[1, 1:5].max(), 0.12)
+        torch.testing.assert_close(boosted[2], legacy[2])
+        torch.testing.assert_close(heads(-features, x), heads(-features, x, legacy=True))
+
     def test_stitched_contrast_uses_distant_surround_and_preserves_odd_size(self):
         # Noncontiguous RGB and gain views as in a channel-last stitched frame.
         frame = torch.zeros(4, 109, 173, 9)
@@ -88,6 +126,38 @@ class DetailTests(unittest.TestCase):
         self.assertLess(shape[2, 0, 24, 29], 0)
         self.assertGreater(color[3, 0, 24, 26], 0)
         self.assertLess(color[3, 2, 24, 26], 0)
+
+    def test_protection_distinguishes_faint_flux_and_bright_cores_without_recoloring(self):
+        x = _star().repeat(2, 1, 1, 1)
+        x[0, :3] = 0.125 + 0.1 * (x[0, :3] - 0.125)
+        gains = torch.zeros_like(x[:, :4])
+        gains[:, 1] = -10
+        unguarded = star_delta(x, gains, protect=0)
+        guarded = star_delta(x, gains)
+        self.assertLess(unguarded[0, 0, 24, 26], guarded[0, 0, 24, 26])
+        self.assertLess(guarded[0, 0, 24, 26], 0)
+        torch.testing.assert_close(guarded[1], unguarded[1])
+        self.assertLess(star_delta(x, -gains)[1, 0, 24, 26],
+                        star_delta(x, -gains, protect=0)[1, 0, 24, 26])
+        gains[:, 3] = 1
+        torch.testing.assert_close(star_delta(x, gains, shrink=0), star_delta(x, gains, shrink=0, protect=0))
+
+    def test_protection_blocks_low_snr_narrowing_not_broadening(self):
+        x = _star()
+        x[:, 15] = 0
+        gains = torch.zeros_like(x[:, :4])
+        gains[:, 0] = 1
+        self.assertEqual(star_delta(x, gains).abs().max(), 0)
+        self.assertGreater(star_delta(x, gains, protect=0)[0, 0, 24, 26], 0)
+        self.assertLess(star_delta(x, -gains)[0, 0, 24, 26], 0)
+
+    def test_legacy_strengths_keep_star_color_and_accept_independent_protect(self):
+        legacy = (1.,) * 6 + (0.6, 0.2)
+        self.assertEqual(strengths(legacy).star_color, 0.2)
+        self.assertEqual(strengths((*legacy, 0.)), strengths(legacy)._replace(protect=0.))
+        for invalid in (-0.1, float('nan'), 1.1):
+            with self.assertRaises(ValueError):
+                strengths((*legacy, invalid))
 
     def test_extreme_stellar_gains_cannot_dig_a_ring_or_act_without_prior(self):
         x = _star()

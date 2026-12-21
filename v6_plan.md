@@ -63,7 +63,7 @@ python -m sirlimax denoise --task v6 --checkpoint models/joint-asinh-v4-191.pt -
 | `grade_c` | 只比较块平均颜色及全图色调 |
 | `exclude`（D） | 从训练或验证中排除，不加载图像 |
 
-同一对只允许列一次。训练 `--stage adapter` 冻结 V4；`joint`、`finetune` 的主干学习率分别为 `--lr` 的 1/3 和 0.3。接续联合微调后可运行：
+同一对只允许列一次。训练 `--stage adapter` 冻结 V4。从 Adapter EMA 比较 `configs/v6_decoder.toml`（末一级）与 `configs/v6_decoder2.toml`（末两级及星云渐变连续性损失）。M45 与 M78 用于验证，LBN777 留作独立测试。原来的 `joint`、`finetune` 仍可用于全主干对照，主干学习率分别为 `--lr` 的 1/3 和 0.3。若要接续联合微调可运行：
 
 ```bash
 python -m sirlimax train-png --config configs/v6_adapter.toml --stage finetune --init-from runs/v6-joint/best.pt --run runs/v6-finetune --lr 0.00001 --epochs 15
@@ -73,7 +73,7 @@ python -m sirlimax train-png --config configs/v6_adapter.toml --stage finetune -
 
 `--preset natural` 是完整学习效果，`cinematic`、`vivid`、`detail` 和 `custom` 为强度组合，不是不同训练模型。用 `--overall`、`--background`、`--denoise`、`--nebula`、`--contrast`、`--color`、`--shrink`、`--star-color` 分别覆盖预设，范围 0–1。整体为零时直接返回原尺寸输入，再按需独立执行超分。`--shrink` 控制学习到的星像轮廓、亮度和光晕修正幅度，不代表固定缩小百分比。
 
-训练和推理都能用 `--disable priors scene wavelet contrast grade stars` 中的一个或多个名称关闭对应增量：额外先验投影、场景调制与路由、自适应小波、局部对比、调色、恒星处理。训练禁用项保存在检查点中；推理可追加关闭。仅比较训练策略时用 `joint` 阶段禁用全部增量。不要把微调后的主干当作原始 V4 权重。
+`--protect` 控制暗星保护。训练和推理都能用 `--disable priors scene spatial wavelet contrast grade stars` 中的一个或多个名称关闭对应增量：额外先验投影、场景调制与路由、空间调制、自适应小波、局部对比、调色、恒星处理。训练禁用项保存在检查点中；推理可追加关闭。仅比较训练策略时用 `joint` 阶段禁用全部增量。不要把微调后的主干当作原始 V4 权重。
 
 - **V6.1 数据与损失**：按结构对应度将精修对分为完整监督、区域加权、仅色调监督、排除四类。星点大小和色彩变化不单独降级。裁块按主体 35%、暗尘与边界 25%、背景 20%、密集星场 10%、随机 10% 起步。先只改训练策略；再用零初始化投影加入 SNR、结构一致性、暗尘置信度和高光余量，扩展至 19 通道。
 - **损失起点**：Charbonnier 1、MS-SSIM 0.5、色彩 0.6、全局色调 0.3、低频 0.5、小波 0.25、局部对比 0.3、背景渐变 0.4、背景彩噪 0.25、星像审美 0.15。先校准量级，不用原图 FWHM 硬约束。背景平滑仅用于可信天空。
@@ -89,8 +89,8 @@ python -m sirlimax train-png --config configs/v6_adapter.toml --stage finetune -
 
 | 阶段 | 轮数 | 主干学习率 | 新模块学习率 |
 |---|---:|---:|---:|
-| 适配 | 10 | 冻结 | 1e-4 |
+| 适配 | 10 | 冻结 | 5e-5 |
 | 联合训练 | 30 | 1e-5 | 3e-5 |
 | 精修 | 15 | 3e-6 | 1e-5 |
 
-初始配置：每轮 200 次更新、512 px、batch 1、无梯度累积，共 11000 次更新。记录实际吞吐量并按验证结果早停。分别保留最近、最低验证损失和人工优选权重。按天区去重，排除 V4 及后续训练见过的目标。至少 20 个独立天区，建议以全部比较中明确偏好 V6 的比例达到 65% 且严重伪影不增加为发布门槛。记录 PSF 和星点匹配作为异常诊断，不以最接近原图作为审美标准。
+初始配置：每轮 200 个微批、512 px、batch 1、累积 4 个微批更新一次。表中学习率为峰值。记录实际吞吐量并按验证结果早停。分别保留最近、最低验证损失、EMA 最优和人工优选权重。按天区去重，排除 V4 及后续训练见过的目标。至少 20 个独立天区，建议以全部比较中明确偏好 V6 的比例达到 65% 且严重伪影不增加为发布门槛。记录 PSF 和星点匹配作为异常诊断，不以最接近原图作为审美标准。
