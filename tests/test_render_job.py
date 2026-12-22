@@ -82,6 +82,19 @@ class RenderJobTests(unittest.TestCase):
         self.assert_progress(events, 'infer', 0)
         np.testing.assert_array_equal(read_cv(folder / 'restored.png'), self.pixels)
 
+    def test_v7_custom_strength_overrides_preset_on_v65_weights(self):
+        checkpoint, _ = self.make_checkpoint()
+        native = self.root / 'native.pt'
+        migrate(checkpoint, native)
+        for task in ('v7', 'v7.1'):
+            folder, _ = self.run_job(task, native, preset='vivid', controls={'overall': 0})
+            np.testing.assert_array_equal(read_cv(folder / 'restored.png'), self.pixels)
+
+    def test_invalid_siril_profile_fails_before_inference(self):
+        folder, events = self.run_job('v7.2', status=1, siril_profile='../siril.exe')
+        self.assertIn('ISP', events[-1]['message'])
+        self.assertFalse((folder / 'restored.png').exists())
+
     def test_standalone_fractional_sr(self):
         folder, events = self.run_job('sr', scale=1.5)
         self.assertFalse((folder / 'restored.png').exists())

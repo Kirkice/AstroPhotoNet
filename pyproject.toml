@@ -26,9 +26,11 @@ onnx = ["onnx>=1.16,<2", "onnxruntime>=1.18,<2"]
 
 [project.scripts]
 astrophotonet = "astrophotonet.cli:main"
+astrophoto-isp = "astrophoto_isp.__main__:main"
 
 [tool.setuptools]
-packages = ["astrophotonet", "astrophotonet.v5", "astrophotonet.v6", "astrophotonet.superres"]
+packages = ["astrophotonet", "astrophotonet.v5", "astrophotonet.v6", "astrophotonet.superres", "astrophoto_isp"]
 
 [tool.setuptools.package-data]
+astrophoto_isp = ["LICENSE.md"]
 astrophotonet = ["static/*.html", "static/*.css", "static/*.js", "static/*.svg"]

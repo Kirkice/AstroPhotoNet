@@ -29,6 +29,7 @@ from .v6.migration import load_v6
 from .v6 import ARCHITECTURE as V6, LEGACY as V6_LEGACY, checkpoint_architecture
 from .v6.optimization import Optimization
 from .v6.model import AstroPhotoNet
+from .v7 import V7
 from .v6.losses import objective as v6_objective
 from .training import _save_checkpoint, get_device
 
@@ -74,6 +75,11 @@ def _restorer(width, architecture):
 
 def load_denoiser(path: Path, device: torch.device, task: str = "full") -> torch.nn.Module:
     """Return the raw RGB predictor. Expert residuals still need their fusion mask."""
+    if task == "v7.2":
+        from .v72 import Hybrid
+        return Hybrid(path).to(device).eval()
+    if task in ("v7", "v7.1"):
+        return V7(path, adaptive=task == "v7.1").to(device).eval()
     if task == "v6":
         return load_v6(path).to(device).eval()
     state = _checkpoint(path, task)
@@ -87,14 +93,16 @@ def load_denoiser(path: Path, device: torch.device, task: str = "full") -> torch
 
 @torch.inference_mode()
 def predict_png(model, source_path: Path, device: torch.device, tile: int, halo: int, *, strengths=None):
-    if strengths is not None and not isinstance(model, (AstroFusion, AstroPhotoNet)):
-        raise ValueError("strength controls require V5 or V6")
-    if not isinstance(model, (JointRestorer, AstroFusion)):
+    if strengths is not None and not isinstance(model, (AstroFusion, AstroPhotoNet, V7)):
+        raise ValueError("strength controls require V5, V6 or V7")
+    if not isinstance(model, (JointRestorer, AstroFusion, V7)):
         return predict_tiled(model, read_finished(source_path), device, tile, halo)
     directory = source_path.resolve().parent
     if directory.name.strip().upper() in {"RGB", "SHO", "L", "NGC7000"} and png_band(directory) != model.band_mode:
         raise ValueError(f"{directory}: expected {model.band_mode} input for this checkpoint")
     rgb = read_rgb(source_path)
+    if isinstance(model, V7):
+        return model.predict(source_path, rgb, device, tile, halo, strengths)
     if isinstance(model, AstroPhotoNet):
         from .v6.inference import predict
         return predict(model, source_path, rgb, device, tile, halo, strengths)

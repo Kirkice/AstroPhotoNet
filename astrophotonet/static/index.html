@@ -115,12 +115,13 @@
             <fieldset>
               <label>模型权重<select id="weights"></select></label>
               <div class="two"><label>计算设备<select id="compute"></select></label><label id="styleLabel">风格预设<select id="look"></select></label></div>
+              <label id="sirilLabel" hidden>内置 ISP 处理方案<select id="sirilProfile"></select></label>
               <details id="tiling"><summary>分块设置 <span id="tileInfo"></span></summary>
                 <div class="two"><label>图块 px<input id="renderTile" type="number" min="8" max="2048" step="8" value="512" required/></label>
                 <label>重叠边距 px<input id="renderHalo" type="number" min="0" max="1016" step="8" value="96" required/></label></div>
               </details>
             </fieldset>
-            <fieldset id="adjustments"><h3>细节调节 <small>V6.5</small></h3><div id="knobs"></div></fieldset>
+            <fieldset id="adjustments"><h3>细节调节 <small id="adjustmentMode"></small></h3><div id="knobs"></div></fieldset>
             <fieldset id="resolution">
               <h3>超分辨率 <small>AstroSR</small></h3>
               <div id="multipliers" class="seg"></div>

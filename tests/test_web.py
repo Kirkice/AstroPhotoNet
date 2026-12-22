@@ -17,6 +17,9 @@ import torch
 from astrophotonet.joint import JOINT, JointRestorer
 from astrophotonet.masks import MASK_VERSION
 from astrophotonet.model import PNG_PREPROCESSING
+from astrophotonet.v6 import ARCHITECTURE, BASELINE, LEGACY
+from astrophotonet.v7 import ARCHITECTURE as V7_ARCHITECTURE
+from astrophotonet.v71 import ARCHITECTURE as V71_ARCHITECTURE
 from astrophotonet.web import Dashboard, Handler, UPLOAD_LIMIT
 
 
@@ -255,7 +258,7 @@ class DashboardTests(unittest.TestCase):
         for change in (dict(source='../B'), dict(source='upload-../B'), dict(model='../best.pt'),
                        dict(scale=1), dict(scale=True), dict(quality='unknown'), dict(tile=128, halo=64),
                        dict(device='unknown'), dict(controls={'contrast': 1.1}), dict(controls={'other': 1}),
-                       dict(preset='unknown')):
+                       dict(preset='unknown'), dict(siril_profile='balanced')):
             with self.subTest(change=change), self.assertRaises(ValueError):
                 app.render(dict(source='B', model='', scale=2) | change)
         self.assertIsNone(app.renders.state())
@@ -289,6 +292,35 @@ class DashboardTests(unittest.TestCase):
         self.assertFalse(app.renders.state()['outputs'])
         with self.assertRaises(ValueError):
             app.render_image(dict(id=job['id'], kind='upscale'))
+
+    def test_render_v7_requires_current_rgb_backbone(self):
+        run = self.app.runs / 'nebula'
+        run.mkdir()
+        common = dict(preprocessing=PNG_PREPROCESSING, mask_version=MASK_VERSION, weights={})
+        for name, arch in [('best', ARCHITECTURE), ('last', LEGACY), ('best_ema', BASELINE)]:
+            torch.save(dict(common, task='v6', architecture=arch, settings=dict(band_mode='RGB')),
+                       run / f'{name}.pt')
+        trained = self.app.runs / 'warm'
+        trained.mkdir()
+        for name, arch, mode in [('best', ARCHITECTURE, 'RGB'), ('last', LEGACY, 'RGB'),
+                                 ('best_ema', ARCHITECTURE, 'SHO')]:
+            torch.save(dict(common, task='v7', architecture=V7_ARCHITECTURE, backbone_architecture=arch,
+                            isp={}, settings=dict(band_mode=mode)), trained / f'{name}.pt')
+        scene = self.app.runs / 'scene'
+        scene.mkdir()
+        torch.save(dict(common, task='v7.1', architecture=V71_ARCHITECTURE, backbone_architecture=ARCHITECTURE,
+                        isp={}, settings=dict(band_mode='RGB')), scene / 'best.pt')
+        hybrid = 'v7.2:run:scene/best.pt'
+        models = self.app.render_options()['models']
+        self.assertEqual({m['id'] for m in models if m['task'] == 'v7.2' and ':run:' in m['id']},
+                         {'v7.2:run:nebula/best.pt', hybrid})
+        for value in ('../siril.exe', None, ['balanced']):
+            with self.assertRaisesRegex(ValueError, 'ISP'):
+                self.app.render(dict(source='B', model=hybrid, siril_profile=value))
+        self.assertEqual({m['task'] for m in models if 'nebula/best.pt' in m['label']},
+                         {'v6', 'v7', 'v7.1', 'v7.2'})
+        self.assertEqual({m['id'] for m in models if m['task'] == 'v7' and ':run:' in m['id']},
+                         {'v7:run:nebula/best.pt', 'v7:run:warm/best.pt'})
 
     def test_render_http_cli_checkpoint_upload_and_lossless_output(self):
         app = self.app

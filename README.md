@@ -108,6 +108,67 @@ V6.5 可以直接加载 V4 权重，新增分支以零修正启动。**加载成
 astrophotonet denoise --task v6 --checkpoint models/v6-nebula-55-epoch8.pt --source light.png --output output/v6.png
 ```
 
+### V7.2 · 内置 ISP
+
+在 Studio 的「推理与超分」选择 **V7.2 内置 ISP**。不需要安装 Siril、配置 PATH 或编译 C 代码。`--siril-profile` 和 `siril-pairs` 是处理方案与候选图命令，不再调用 Siril。
+
+[AstroPhoto ISP](astrophoto_isp/__main__.py) 也可以单独使用，只需要 Python、NumPy 和 OpenCV。它直接处理传入图像，不运行神经网络或去星，建议传入去星图，输出为新建的 16 位 RGB PNG：
+
+```bash
+python -m astrophoto_isp diffuse.png output/processed.png --profile balanced
+```
+
+```bash
+astrophotonet denoise --task v7.2 --checkpoint models/v6-nebula-55-epoch8.pt --source light.png --output output/v72.png --siril-profile balanced
+```
+
+V7.2 复用 V6.5 或 V7.1 权重。输入为已拉伸 RGB（两边至少 64 像素）。先做 V7.1 恢复与调色，再将去星图以 16 位 PNG 交给独立的 ISP 进程，按蒙版合回弥散修正。可追加 `--upscale 2 --quality pro` 在合成后超分。`--overall 0` 返回原图。算法移植自 Siril 0.99.11 的相关滤镜，反卷积单独实现，不保证与 Siril 1.4 的输出逐像素一致。四种预设：
+
+- `balanced`：亮度自适应 Asinh、小波和轻度增色。
+- `detail`：手动高斯 PSF、两次 RL 反卷积和小波。不是实测 PSF，请放大检查噪点和振铃。
+- `color`：较强的 Asinh 与饱和度调整。
+- `gradient`：一次多项式背景拟合，局部混合；满幅星云有误减云气的风险。
+
+**生成和筛选训练参考图**（输出目录须不存在）：
+
+```bash
+astrophotonet siril-pairs --pairs "res/NGC 2237 玫瑰星云" "res/M45 昴星团" --checkpoint models/v6-nebula-55-epoch8.pt --output runs/review72
+astrophotonet siril-pairs --select runs/review72 --pick 0001=balanced --pick 0002=v7.1 --output runs/picks72
+astrophotonet train-v7 --task v7.1 --checkpoint models/v6-nebula-55-epoch8.pt --train runs/picks72/0001/rosette_p1/RGB --val runs/picks72/0002/m45/RGB --run runs/fit72
+```
+
+先看各编号的 `contact.png` 和原尺寸候选，再按实际选择改写 `--pick`。`review.json` 给出曝光截断比例、暗区高频残差、局部对比度、相对 V7.1 的星点峰值误差及同图排序；评分不是测光或审美真值。仅明确选中的候选会复制到新目录，不覆盖原数据。示例仅演示流程。独立工具不参与反向传播，训练的是 V7.1 参数预测器；用 `--task v7.1` 查看学习结果，选择 `v7.2` 会再应用一次内置 ISP。验证时另用独立天区和真实参考图检查泛化。
+
+### V7.1 · 场景自适应
+
+在 Studio 选择 **V7.1 场景自适应**，或运行：
+
+```bash
+astrophotonet denoise --task v7.1 --checkpoint models/v6-nebula-55-epoch8.pt --source light.png --output output/v71.png
+```
+
+V7.1 依据去星图的亮度分布、颜色差异和主体形状，按区域混合暖色云气拉伸、蓝色反射云增强和星系明暗结构增强。亮场减弱拉伸，新增高光平滑压缩；星团和不确定区域尽量保留 V6.5 的星点亮度。场景判断是图像启发式，不查星表，也不是已训练的天体分类器。
+
+使用 V6.5 权重即可推理。若要单独训练，在下方 `train-v7` 命令中加 `--task v7.1` 并指定新目录。`evaluate-png` 同样使用 `--task v7.1`。V7 与 V7.1 的专用 ISP 权重不能混用。
+
+### V7 · 暖调星云（方案 B）
+
+使用 V6.5 权重即可单次出图。Studio 的「推理与超分」中选择 V7，上传 RGB PNG；命令行也接受 RGB JPG。默认输出保持原尺寸的 16 位 PNG。
+
+```bash
+astrophotonet denoise --task v7 --checkpoint models/v6-nebula-55-epoch8.pt --source light.png --output output/v7.png
+```
+
+V7 在 V6.5 恢复后分离星点，依据去星图的红色信号和背景亮度选择暖调强度，再拉伸云气、增强多尺度对比度、保护高光并合回星点。适合暗背景发射星云，不会把整幅反射星云统一染红。`--overall 0` 返回原图；`--nebula`、`--contrast`、`--color`、`--shrink` 等在 0–1 之间调节。若只需要恢复，选择 `--task v6`。
+
+**初始效果来自方案 B 的规则参数，不是已训练的新权重。** 用同源、配准的 `light.png` 与精修 `truth.png` 训练场景参数预测器。主干冻结，每张图只恢复一次。训练与验证按天区分开，验证天区不能出现在主干或祖先训练集中。下例目录替换为自己的配对目录：
+
+```bash
+astrophotonet train-v7 --checkpoint models/v6-nebula-55-epoch8.pt --train pairs/field-a pairs/field-b --val pairs/field-c --run runs/v7-warm
+```
+
+新目录中的 `best.pt` 按固定采样像素的验证 RGB MAE 选择，`last.pt` 对应最后一轮。两者均包含主干和 ISP，可直接替换推理命令中的权重。使用 `evaluate-png --task v7` 在未见天区做整图评估。
+
 ## 实测结果
 
 ### 从全图回到单个星点
@@ -311,7 +372,7 @@ ONNX 只包含固定图块的六通道网络，不包含全图操作。外部运
 
 ## 数据与许可
 
-代码使用 [MIT License](LICENSE)。第三方照片、校准帧与数据集按各自来源授权。以下配对图由 **Moana Project** 的原始曝光重新配准、叠加生成，原数据许可为 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)。
+主项目使用 [MIT License](LICENSE)。独立工具 `astrophoto_isp/` 使用 [GPL-3.0-or-later](astrophoto_isp/LICENSE.md)，不适用 MIT。分发该工具时请保留许可、版权和修改说明并按 GPL 提供对应源码。第三方照片、校准帧与数据集按各自来源授权。以下配对图由 **Moana Project** 的原始曝光重新配准、叠加生成，原数据许可为 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)。
 
 | 天区与配对图 | 原始数据 | 配对方式 |
 |---|---|---|

@@ -12,12 +12,15 @@ from uuid import uuid4
 
 import torch
 
+from . import v72
 from .joint import JOINT, JOINT_VERSIONS
 from .masks import MASK_VERSION
 from .model import PNG_PREPROCESSING, check_tile
 from .superres import ITERATIONS, SCALES
 from .v6 import ARCHITECTURE, BASELINE, LEGACY, checkpoint_architecture
 from .v6.controls import KNOBS, PRESETS
+from .v7 import ARCHITECTURE as V7_ARCHITECTURE
+from .v71 import ARCHITECTURE as V71_ARCHITECTURE
 
 V4 = Path(__file__).resolve().parents[1] / 'models' / 'joint-asinh-v4-191.pt'
 BUILTINS = (V4.with_name('v6-nebula-55-epoch8.pt'), V4)
@@ -37,7 +40,11 @@ def _tasks(path, mtime):
     rgb = state['settings'].get('band_mode') == 'RGB'
     arch = checkpoint_architecture(state.get('architecture'))
     if state.get('task') == 'v6' and rgb and arch in (BASELINE, LEGACY, ARCHITECTURE):
-        return ('v6',)
+        return ('v6', 'v7.1', 'v7') if arch == ARCHITECTURE else ('v6',)
+    if (rgb and (state.get('task'), arch) in (('v7', V7_ARCHITECTURE), ('v7.1', V71_ARCHITECTURE))
+            and checkpoint_architecture(state.get('backbone_architecture')) == ARCHITECTURE
+            and isinstance(state.get('isp'), dict)):
+        return (state['task'],)
     if state.get('task') == 'joint' and arch in JOINT_VERSIONS:
         return ('v6', 'joint') if rgb and arch == JOINT else ('joint',)
     return ()
@@ -47,17 +54,24 @@ def models(paths):
     result = {}
     for path in paths:
         tasks = _tasks(path, path.stat().st_mtime_ns)
+        if 'v7.1' in tasks:
+            tasks += ('v7.2',)
         for task in tasks:
             name = f'{path.parent.name}/{path.name}'
             key = f'{task}:{"builtin" if path in BUILTINS else "run"}:{name}'
-            mode = 'V4 → V6' if task == 'v6' and 'joint' in tasks else task.upper()
+            if task == 'v7.2':
+                mode = 'V7.2 内置 ISP'
+            elif task in ('v7', 'v7.1'):
+                mode = 'V7.1 场景自适应' if task == 'v7.1' else 'V7 暖调星云'
+            else:
+                mode = 'V4 → V6' if task == 'v6' and 'joint' in tasks else task.upper()
             result[key] = (dict(id=key, label=f'{mode} · {name}', task=task), path)
     return result
 
 
 def render_options(available):
     return dict(models=[info for info, path in available.values()], scales=SCALES, qualities=list(ITERATIONS),
-                presets={name: values._asdict() for name, values in PRESETS.items()})
+                siril_profiles=v72.PROFILES, presets={name: values._asdict() for name, values in PRESETS.items()})
 
 
 def _options(data, devices):
@@ -100,6 +114,13 @@ class RenderQueue:
             task, checkpoint = info['task'], str(path)
         else:
             raise ValueError('模型不可用')
+        if task == 'v7.2':
+            profile = data.get('siril_profile', 'balanced')
+            if profile not in v72.PROFILES:
+                raise ValueError('无效的 ISP 处理方案')
+            options['siril_profile'] = profile
+        elif 'siril_profile' in data:
+            raise ValueError('仅 V7.2 可选择 ISP 处理方案')
         key = uuid4().hex
         folder = self.directory / key
         folder.mkdir(parents=True)

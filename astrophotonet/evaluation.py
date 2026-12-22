@@ -112,8 +112,8 @@ def _compare(path, model, device, tile, halo):
 
 
 def evaluate(args) -> None:
-    if args.task not in ('full', 'joint', 'v5', 'v6'):
-        raise ValueError('evaluation requires a full, joint, v5 or v6 RGB denoiser')
+    if args.task not in ('full', 'joint', 'v5', 'v6', 'v7', 'v7.1', 'v7.2'):
+        raise ValueError('evaluation requires a supported full-frame RGB denoiser')
     check_tile(args.tile, args.halo)
     pairs = [p.resolve() for p in args.pairs]
     output = args.output.resolve()
@@ -123,7 +123,7 @@ def evaluate(args) -> None:
     device = get_device(args.device)
     model = load_denoiser(args.checkpoint, device, task=args.task)
     _check_holdout(model.png_settings, pairs)
-    if args.task in ('joint', 'v5', 'v6'):
+    if args.task != 'full':
         for path in pairs:
             band = png_band(path)
             if band != model.band_mode:

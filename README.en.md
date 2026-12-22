@@ -106,6 +106,60 @@ Run the regional model directly (lowest non-EMA validation loss over 10 fine-tun
 astrophotonet denoise --task v6 --checkpoint models/v6-nebula-55-epoch8.pt --source light.png --output output/v6.png
 ```
 
+### V7.2 · Bundled ISP
+
+Select V7.2 in Studio with V6.5 or V7.1 weights. No Siril installation or C compiler is required. The commands `--siril-profile` and `siril-pairs` now use the bundled processor. Filters were ported from Siril 0.99.11 with a separate Gaussian RL implementation; expect differences from Siril 1.4.
+
+[AstroPhoto ISP](astrophoto_isp/__main__.py) also runs independently with only Python, NumPy and OpenCV. It filters the supplied frame without neural restoration or star separation. Prefer a starless image and a new output path:
+
+```bash
+python -m astrophoto_isp diffuse.png output/processed.png --profile balanced
+```
+
+```bash
+astrophotonet denoise --task v7.2 --checkpoint models/v6-nebula-55-epoch8.pt --source light.png --output output/v72.png --siril-profile balanced
+```
+
+After V7.1, a separate offline process receives a starless 16-bit PNG. The masked diffuse correction is recombined before optional `--upscale 2 --quality pro`. Use stretched RGB images at least 64 pixels on each side. `balanced` uses adaptive Asinh, wavelets and colour; `detail` uses a synthetic Gaussian PSF with two RL iterations and wavelets (check ringing); `color` increases stretch and saturation; `gradient` blends a first-order background correction (avoid extended nebulosity).
+
+```bash
+astrophotonet siril-pairs --pairs "res/NGC 2237 玫瑰星云" "res/M45 昴星团" --checkpoint models/v6-nebula-55-epoch8.pt --output runs/review72
+astrophotonet siril-pairs --select runs/review72 --pick 0001=balanced --pick 0002=v7.1 --output runs/picks72
+astrophotonet train-v7 --task v7.1 --checkpoint models/v6-nebula-55-epoch8.pt --train runs/picks72/0001/rosette_p1/RGB --val runs/picks72/0002/m45/RGB --run runs/fit72
+```
+
+Inspect each `contact.png` and full-size candidates before choosing. `review.json` ranks candidates by clipping, dark-region residuals, contrast and stellar peak changes relative to V7.1, not absolute quality. Only explicit picks are copied to a new directory. These are pseudo-targets, not independent ground truth. The standalone processor is not differentiated: evaluate the trained ISP with `--task v7.1` on unseen real pairs. Using `v7.2` applies the bundled filters again.
+
+### V7.1 · Adaptive rendering
+
+Select V7.1 in Studio or run:
+
+```bash
+astrophotonet denoise --task v7.1 --checkpoint models/v6-nebula-55-epoch8.pt --source light.png --output output/v71.png
+```
+
+Starless brightness, colour differences and shape guide local blending of warm emission, blue reflection and galaxy contrast. Bright fields receive less stretch, added highlights roll off smoothly, and clusters retain their stellar brightness. This is image-based routing, not a trained object classifier.
+
+Start with V6.5 weights. To fit a dedicated head, add `--task v7.1` to the `train-v7` command below and use a fresh run directory. Use `evaluate-png --task v7.1` for evaluation. Trained V7 and V7.1 ISP checkpoints are version-specific.
+
+### V7 · Warm nebula (recipe B)
+
+Select V7 in Studio with an RGB PNG, or use the CLI with RGB PNG or JPEG. The default output is a full-resolution 16-bit RGB PNG.
+
+```bash
+astrophotonet denoise --task v7 --checkpoint models/v6-nebula-55-epoch8.pt --source light.png --output output/v7.png
+```
+
+V7 separates stars after V6.5 restoration. Red excess and sky brightness gate a warm stretch, multiscale contrast and highlight grading before stellar recombination. It targets emission nebulae on dark skies. Adjust `--nebula`, `--contrast`, `--color` and `--shrink` in [0, 1]. `--overall 0` returns the input; use `--task v6` for restoration alone.
+
+**V6.5 weights start with the recipe, not a pretrained V7 head.** To learn scene-dependent adjustments, supply aligned `light.png` and edited `truth.png` pairs from the same captures. The frozen backbone runs once per pair. Replace the example paths with distinct fields, keeping validation separate from all current and inherited training fields:
+
+```bash
+astrophotonet train-v7 --checkpoint models/v6-nebula-55-epoch8.pt --train pairs/field-a pairs/field-b --val pairs/field-c --run runs/v7-warm
+```
+
+The new run directory contains `best.pt` (lowest validation RGB MAE on fixed pixel samples) and `last.pt`. Both include the backbone and ISP. Use either for inference or `evaluate-png --task v7` on unseen fields.
+
 ## Results
 
 ### From a full field to individual stars
@@ -309,7 +363,7 @@ The ONNX graph contains only the fixed-size, six-channel tile network. External 
 
 ## Data and licensing
 
-The code is distributed under the [MIT License](LICENSE). Third-party images, calibration frames and datasets retain their original terms. The pairs below were registered and stacked from **Moana Project** exposures licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
+The main project uses the [MIT License](LICENSE). The standalone tool in `astrophoto_isp/` is [GPL-3.0-or-later](astrophoto_isp/LICENSE.md), not MIT. Redistribute it with the notices, licence and corresponding source as required by the GPL. Third-party images, calibration frames and datasets retain their original terms. The pairs below were registered and stacked from **Moana Project** exposures licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
 
 | Field and paired images | Source | Pair construction |
 |---|---|---|

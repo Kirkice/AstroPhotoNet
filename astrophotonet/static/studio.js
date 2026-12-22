@@ -4,6 +4,7 @@ const trainPhase = { train: '训练', val: '验证', ema: 'EMA 验证', save: '�
 const renderPhase = { load: '加载影像', infer: '分块推理', save: '保存成片', sr: '超分重建', done: '输出完成' };
 const namesOfKnobs = { overall: '整体强度', background: '背景', denoise: '降噪', nebula: '星云', contrast: '对比度', color: '色彩', shrink: '缩星', star_color: '星色', protect: '暗星保护' };
 const lookNames = { natural: '自然', cinematic: '电影', vivid: '鲜明', detail: '细节', custom: '自定义' };
+const sirilNames = { balanced: '均衡', detail: '细节增强', color: '色彩增强', gradient: '去除背景渐变' };
 const qualityNames = { fast: '快速', quality: '精细', pro: '专业', ultra: '极致' };
 const frameNames = { source: '原始输入', truth: '参考图 · Truth', restored: '推理成片', upscale: '超分结果', prediction: '模型预测', residual: '残差 ×4', light: '原图' };
 const renderUrl = (q) => '/api/render-image?' + new URLSearchParams(q);
@@ -243,8 +244,11 @@ function createKnobs() {
 function refreshActions() {
   if (!config) return;
   const busy = renderBusy(), train = !!state?.active, srOnly = !weights.value;
-  const v6 = weights.selectedOptions[0]?.dataset.task === 'v6';
-  $('styleLabel').hidden = $('adjustments').hidden = !v6;
+  const task = weights.selectedOptions[0]?.dataset.task;
+  const modes = {v6:'V6.5', v7:'V7 暖调星云', 'v7.1':'V7.1 场景自适应', 'v7.2':'V7.2 内置 ISP'};
+  $('sirilLabel').hidden = task !== 'v7.2';
+  $('styleLabel').hidden = $('adjustments').hidden = !modes[task];
+  $('adjustmentMode').textContent = modes[task] || '';
   $('tiling').hidden = srOnly;
   $('renderTile').disabled = $('renderHalo').disabled = srOnly;
   $('qualityLabel').hidden = multiplier === 1;
@@ -296,6 +300,7 @@ function defaults() {
   weights.value = config.models[0]?.id ?? '';
   $('compute').value = 'auto';
   $('look').value = 'natural';
+  $('sirilProfile').value = 'balanced';
   $('renderTile').value = 512;
   $('renderHalo').value = 96;
   $('srQuality').value = 'pro';
@@ -355,12 +360,13 @@ $('inspector').onsubmit = async e => {
   e.preventDefault();
   if (renderBusy() || uploadPending || !source) return;
   const controls = {};
-  if (weights.selectedOptions[0].dataset.task === 'v6' && $('look').value === 'custom') {
+  if (!$('adjustments').hidden && $('look').value === 'custom') {
     for (const key of Object.keys(namesOfKnobs)) controls[key] = $('knob-' + key).valueAsNumber;
   }
   const data = {source:source.id, model:weights.value, device:$('compute').value, scale:multiplier,
     preset:$('look').value, controls, quality:$('srQuality').value,
     tile:weights.value ? $('renderTile').valueAsNumber : 512, halo:weights.value ? $('renderHalo').valueAsNumber : 96};
+  if (!$('sirilLabel').hidden) data.siril_profile = $('sirilProfile').value;
   if (data.tile <= data.halo * 2) { $('tiling').open = true; return notifyRender('图块边长必须大于两倍重叠边距'); }
   posting = true;
   notifyRender();
@@ -401,6 +407,7 @@ async function initStudio() {
   loadModels(options);
   for (const device of catalog.devices) $('compute').add(new Option(device === 'auto' ? `自动 · ${catalog.device.toUpperCase()}` : device.toUpperCase(), device));
   for (const key of Object.keys(options.presets)) $('look').add(new Option(lookNames[key],key));
+  for (const key of options.siril_profiles) $('sirilProfile').add(new Option(sirilNames[key],key));
   for (const key of options.qualities) $('srQuality').add(new Option(`${qualityNames[key]} · ${key}`,key));
   for (const value of options.scales) {
     const b = el('button', value === 1 ? '原尺寸' : value + '×');
@@ -415,6 +422,7 @@ async function initStudio() {
     if (!last.model || options.models.some(m => m.id === last.model)) weights.value = last.model;
     const o = last.options;
     $('look').value = o.preset;
+    if (o.siril_profile) $('sirilProfile').value = o.siril_profile;
     $('compute').value = o.device;
     $('renderTile').value = o.tile;
     $('renderHalo').value = o.halo;

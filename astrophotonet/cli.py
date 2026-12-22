@@ -18,6 +18,7 @@ from .train_config import add_training_arguments, resolve_training_args
 from .training import get_device, train
 from .v5 import KNOBS, PRESETS
 from .v6 import controls as v6_controls
+from . import v7_train, v72, v72_pairs
 
 
 def _decompose(args) -> None:
@@ -108,15 +109,22 @@ def _superres(args) -> None:
 
 
 def _denoise(args) -> None:
-    _check_images(args, png=args.task == "v6" or args.upscale != 1)
+    v6 = args.task in ("v6", "v7", "v7.1", "v7.2")
+    jpeg = v6 and args.task != "v6" and args.source.suffix.lower() in (".jpg", ".jpeg")
+    _check_images(args, png=not jpeg and (v6 or args.upscale != 1))
+    if jpeg and args.output.suffix.lower() != ".png":
+        raise ValueError("V7 requires PNG output")
     device = get_device(args.device)
     print(f"Denoising on {device}", file=sys.stderr)
-    v6 = args.task == "v6"
+    if args.siril_profile and args.task != "v7.2":
+        raise ValueError("--siril-profile requires --task v7.2")
     knobs, presets = (v6_controls.KNOBS, v6_controls.PRESETS) if v6 else (KNOBS, PRESETS)
     supplied = {k for k in set(KNOBS) | set(v6_controls.KNOBS) if getattr(args, k) is not None}
-    if (args.preset and args.preset not in presets) or supplied.difference(knobs) or (args.disable and not v6):
+    if (args.preset and args.preset not in presets) or supplied.difference(knobs) or (args.disable and args.task != "v6"):
         raise ValueError(f"unsupported preset or controls for {args.task}")
     model = load_denoiser(args.checkpoint, device, task=args.task)
+    if args.siril_profile:
+        model.siril_profile = args.siril_profile
     strengths = None
     if args.preset or supplied:
         defaults = presets[args.preset or "natural"]
@@ -127,6 +135,8 @@ def _denoise(args) -> None:
     if args.disable:
         model.disabled = model.disabled.union(args.disable)
     result = predict_png(model, args.source, device, args.tile, args.halo, strengths=strengths)
+    if args.task == "v7.2" and model.diagnostics is not None:
+        print(json.dumps(dict(profile=model.siril_profile, **model.diagnostics)), file=sys.stderr)
     if args.upscale == 1:
         write_finished(args.output, result)
     else:
@@ -212,6 +222,14 @@ def main() -> None:
     add_training_arguments(png, png=True)
     png.set_defaults(run_command=_train_png)
 
+    isp = cmds.add_parser("train-v7", help="fit the V7 warm ISP on aligned RGB PNG pairs with V6.5 frozen")
+    v7_train.add_arguments(isp)
+    isp.set_defaults(run_command=v7_train.train)
+
+    candidates = cmds.add_parser("siril-pairs", help="review bundled ISP candidates and publish selected RGB training pairs")
+    v72_pairs.add_arguments(candidates)
+    candidates.set_defaults(run_command=v72_pairs.run)
+
     masks = cmds.add_parser("masks", help="prepare input-only expert masks for PNG pair directories")
     masks.add_argument("pairs", type=Path, nargs="+", metavar="PAIR")
     masks.add_argument("--refresh", action="store_true", help="recompute even when cached masks are current")
@@ -242,10 +260,11 @@ def main() -> None:
     denoise = cmds.add_parser("denoise", help="restore a stretched RGB image with a train-png checkpoint")
     denoise.add_argument("--source", type=Path, required=True)
     denoise.add_argument("--checkpoint", type=Path, required=True)
-    denoise.add_argument("--task", choices=("full", "joint", "v5", "v6"), default="full")
+    denoise.add_argument("--task", choices=("full", "joint", "v5", "v6", "v7", "v7.1", "v7.2"), default="full")
+    denoise.add_argument("--siril-profile", choices=v72.PROFILES, help="V7.2 built-in ISP recipe (default balanced)")
     _sr_flags(denoise)
     denoise.add_argument("--preset", choices=sorted(PRESETS.keys() | v6_controls.PRESETS.keys()),
-                         help="V5/V6 adjustment preset (default natural)")
+                         help="V5/V6/V7 adjustment preset (default natural)")
     denoise.add_argument("--disable", nargs="+", choices=v6_controls.BRANCHES, help="ablate V6 branches")
     for knob in sorted(set(KNOBS) | set(v6_controls.KNOBS)):
         help_text = ("V6 faint-star protection independent of shrink, in [0, 1]" if knob == "protect"
@@ -260,7 +279,7 @@ def main() -> None:
     evaluate_png = cmds.add_parser("evaluate-png", help="compare full test fields with the light baseline")
     evaluate_png.add_argument("--pairs", type=Path, required=True, nargs="+")
     evaluate_png.add_argument("--checkpoint", type=Path, required=True)
-    evaluate_png.add_argument("--task", choices=("full", "joint", "v5", "v6"), default="joint")
+    evaluate_png.add_argument("--task", choices=("full", "joint", "v5", "v6", "v7", "v7.1", "v7.2"), default="joint")
     evaluate_png.add_argument("--output", type=Path, required=True)
     evaluate_png.add_argument("--device", default="auto")
     _tile_flags(evaluate_png)
@@ -275,10 +294,10 @@ def main() -> None:
     _tile_flags(diagnose)
     diagnose.set_defaults(run_command=_diagnose_png)
 
-    compare = cmds.add_parser("compare-png", help="compare V4, V6 and EMA weights on held-out RGB fields")
+    compare = cmds.add_parser("compare-png", help="compare V4, V6, V7 and EMA weights on held-out RGB fields")
     compare.add_argument("--pairs", type=Path, required=True, nargs="+", metavar="PAIR")
     compare.add_argument("--model", required=True, action="append", nargs=2, metavar=("LABEL", "CHECKPOINT"),
-                         help="repeat for each joint V4 or V6 checkpoint, including best_ema.pt")
+                         help="repeat for each joint V4, V6 or V7 checkpoint, including best_ema.pt")
     compare.add_argument("--output", type=Path, required=True, help="new directory for reports, frames and zooms")
     compare.add_argument("--device", default="auto")
     _tile_flags(compare)

@@ -23,6 +23,8 @@ from .star_metrics import StarReference
 from .train_config import png_band
 from .training import get_device
 from .v6 import ARCHITECTURE, BASELINE, LEGACY, checkpoint_architecture
+from .v7 import ARCHITECTURE as V7
+from .v71 import ARCHITECTURE as V71
 
 
 def _checkpoints(models, pairs):
@@ -39,8 +41,9 @@ def _checkpoints(models, pairs):
         if isinstance(state, dict):
             state['architecture'] = checkpoint_architecture(state.get('architecture'))
         if not isinstance(state, dict) or (state.get('task'), state.get('architecture')) not in (
-                ('joint', JOINT), ('v6', BASELINE), ('v6', LEGACY), ('v6', ARCHITECTURE)):
-            raise ValueError(f'{path}: expected joint V4 or native V6 inference weights')
+                ('joint', JOINT), ('v6', BASELINE), ('v6', LEGACY), ('v6', ARCHITECTURE),
+                ('v7', V7), ('v7.1', V71)):
+            raise ValueError(f'{path}: expected joint V4, native V6 or V7 inference weights')
         _check_holdout(state.get('settings'), pairs)
         if state['settings'].get('band_mode') != 'RGB':
             raise ValueError(f'{path}: comparison requires RGB weights')

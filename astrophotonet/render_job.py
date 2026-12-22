@@ -21,7 +21,9 @@ def _restore(request, source, device, tile):
     task = request['task']
     model = load_denoiser(Path(request['checkpoint']), device, task)
     strengths = None
-    if task == 'v6':
+    if task == 'v7.2':
+        model.siril_profile = request.get('siril_profile', 'balanced')
+    if task in ('v6', 'v7', 'v7.1', 'v7.2'):
         controls = request.get('controls', {})
         strengths = PRESETS[request.get('preset', 'natural')]._replace(**controls)
         if model.legacy_details and 'protect' not in controls:
@@ -38,8 +40,13 @@ def _render(directory):
     scale = request.get('scale', 1)
     quality = request.get('quality', 'pro')
     tile = request.get('tile', 512)
-    if task not in ('joint', 'v6', 'sr'):
-        raise ValueError('Expected joint, v6 or sr render task')
+    if task not in ('joint', 'v6', 'v7', 'v7.1', 'v7.2', 'sr'):
+        raise ValueError('Expected joint, v6, v7, v7.1, v7.2 or sr render task')
+    if 'siril_profile' in request:
+        from .v72 import PROFILES
+
+        if task != 'v7.2' or request['siril_profile'] not in PROFILES:
+            raise ValueError('Invalid ISP profile for render task')
     if scale not in SCALES or quality not in ITERATIONS or (task == 'sr' and scale == 1):
         raise ValueError('Unsupported AstroSR scale or quality')
     device = get_device(request.get('device', 'auto'))

@@ -12,7 +12,10 @@ from .model import AstroPhotoNet
 
 
 def load_v6(path: Path, *, v4_only: bool = False) -> AstroPhotoNet:
-    state = torch.load(path, map_location="cpu", weights_only=True)
+    return from_state(torch.load(path, map_location="cpu", weights_only=True), v4_only=v4_only)
+
+
+def from_state(state, *, v4_only=False) -> AstroPhotoNet:
     if not isinstance(state, dict):
         raise ValueError("expected a PNG checkpoint dictionary")
     signature = state.get("task"), checkpoint_architecture(state.get("architecture"))
