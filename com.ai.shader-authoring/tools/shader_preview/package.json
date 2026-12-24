@@ -1,0 +1,11 @@
+{
+  "name": "shader-authoring-preview",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "engines": {"node": ">=20"},
+  "dependencies": {
+    "playwright-core": "1.57.0",
+    "three": "0.180.0"
+  }
+}

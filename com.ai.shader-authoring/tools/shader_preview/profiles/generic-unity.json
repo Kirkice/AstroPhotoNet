@@ -1,0 +1,13 @@
+{
+  "uniforms": {
+    "_WorldSpaceLightPos0": [0.45, 0.6, 0.66, 0],
+    "_LightColor0": [1, 1, 1, 1],
+    "unity_AmbientSky": [0.18, 0.18, 0.18, 1],
+    "unity_WorldTransformParams": [0, 0, 0, 1],
+    "unity_FogParams": [0, 0, 0, 1],
+    "unity_FogColor": [0, 0, 0, 0],
+    "unity_DeltaTime": [0.016666667, 60, 0.016666667, 60]
+  },
+  "textures": {},
+  "attributes": {}
+}
