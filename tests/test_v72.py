@@ -35,6 +35,19 @@ class HybridTests(unittest.TestCase):
         damaged[50, 50] = .1
         self.assertLess(metrics(frame, damaged)['score'], metrics(frame, frame)['score'])
 
+    def test_nebula_lift_continues_under_stellar_wings(self):
+        y, x = np.mgrid[-80:81, -80:81]
+        r2 = x*x + y*y
+        field = (.04 + .22*np.exp(-r2/2400)).astype('f')
+        star = (.32*np.exp(-r2/8)).astype('f')
+        rgb = np.repeat((field+star)[..., None], 3, axis=2)
+        result = finish(rgb)
+        wing = (r2 >= 6**2) & (r2 <= 9**2)
+        outer = (r2 >= 14**2) & (r2 <= 17**2)
+        change = (result-rgb).mean(2)
+        self.assertGreater(change[outer].mean(), .005)
+        self.assertGreater(change[wing].mean(), .7*change[outer].mean())
+        self.assertLess(abs(change[80, 80]-change[wing].mean()), .01)
     def test_isp_odd_size_and_highlights(self):
         y, x = np.mgrid[-48:49, -64:65]
         frame = (.05 + np.exp(-(x*x + y*y)/800)[..., None]*[.6, .2, .2]).astype('f')

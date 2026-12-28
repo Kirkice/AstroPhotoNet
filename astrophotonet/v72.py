@@ -81,7 +81,6 @@ def _apply(directory, rgb, profile, knobs, diffuse, mask, nebula, sky, white):
     stretch = 1 + (.85 if profile == 'color' else .45) * knobs.nebula * np.clip(1-white, 0, 1)
     processed = _process(directory, profile, knobs, stretch, rgb.shape)
     processed -= diffuse
-    del diffuse
     if profile == 'gradient':
         # A fitted plane may include extended nebulosity. Prefer the sky.
         weight = knobs.background * (.55-.35*nebula)
@@ -91,15 +90,29 @@ def _apply(directory, rgb, profile, knobs, diffuse, mask, nebula, sky, white):
             weight *= knobs.contrast
         if profile in ('balanced', 'color'):
             # Do not turn an already stretched sky pedestal into a colour cast.
-            weight *= np.clip((_luma(rgb)-sky)*18, 0, 1)
-    weight *= (1-mask) * knobs.overall
+            weight *= np.clip((_luma(diffuse)-sky)*18, 0, 1)
+    del diffuse
+    weight *= knobs.overall
+    processed *= np.asarray(weight)[..., None]
+    if not np.isscalar(mask):
+        # Carry the local diffuse correction under the star, not a zero-valued
+        # hole. Only the correction is filtered; the RGB star stays untouched.
+        support = 1 - mask
+        coverage = cv2.blur(support, (31, 31))
+        # Wide cores may have no unmasked neighbours. Retain the starless
+        # estimate there instead of fading the correction back to black.
+        blend = mask / np.maximum(coverage, .05)
+        for channel in range(3):
+            delta = processed[..., channel]
+            surround = cv2.blur(delta * support, (31, 31))
+            delta += blend * (surround - coverage * delta)
+        processed *= np.clip((1-rgb.max(2))/.15, 0, 1)[..., None]
     # Adding just the diffuse change is equivalent to restoring the original
     # stellar layer. A common RGB scale preserves hue near the gamut limits.
     out = processed
     for start in range(0, len(rgb), 256):
         rows = slice(start, start+256)
         base, delta = rgb[rows], processed[rows]
-        delta *= weight[rows, :, None]
         limit = np.where(delta > 0, 1-base, base)
         scale = np.minimum(1, np.where(delta == 0, 1, limit / np.maximum(np.abs(delta), 1e-8)).min(2))
         out[rows] = base + delta*scale[..., None]
