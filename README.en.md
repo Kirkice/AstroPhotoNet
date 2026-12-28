@@ -106,6 +106,54 @@ Run the regional model directly (lowest non-EMA validation loss over 10 fine-tun
 astrophotonet denoise --task v6 --checkpoint models/v6-nebula-55-epoch8.pt --source light.png --output output/v6.png
 ```
 
+### V8 · Layered neural super-resolution (experimental script)
+
+V4–V7.2 and AstroSR **do not require diffusion weights**. Run [render.py](runs/rosette-sr/render.py) from the repository root. V8 is not part of Studio or the wheel. It requires NVIDIA CUDA; the setup below was tested on Windows with Python 3.10 and an RTX 4070.
+
+| Required for V8 | Local path | Availability |
+|---|---|---|
+| V7.1 checkpoint with V6.5 backbone and scene parameters | `runs/v71-55x30/best.pt` | Not bundled, about 3.5 MiB. Supply a V7.1 checkpoint or train one below. Renaming a V6.5 checkpoint does not convert it. |
+| OSEDiff general SR adapter (not the face variant) | [osediff.pkl](runs/rosette-sr/weights/osediff.pkl) | **Included in Git**, 20,072,053 bytes. Requires the base model. |
+| [Stable Diffusion 2.1 Base](https://huggingface.co/Manojb/stable-diffusion-2-1-base) | `runs/rosette-sr/weights/sd/` | Download about 2.4 GiB of FP16 weights and configs separately. Preserve the directory structure. |
+| V7.2 ISP | [astrophoto_isp/](astrophoto_isp/) | Included in source. No additional weights or Siril installation. |
+
+After restoration and separation, stars receive bicubic interpolation only. The nebula passes through V7.1 and V7.2 before one OSEDiff pass. The sky receives a separate pass blended at 15% with 85% bicubic interpolation. Both passes share weights. Manual prompts replace RAM and DAPE. Real-ESRGAN, SDXL and ControlNet are not required. Generated textures are not observational data.
+
+**Install and download** in the activated project environment. Skip the first command if compatible CUDA builds of PyTorch and torchvision are already installed. Downloads need network access; inference reads local files only.
+
+```powershell
+python -m pip install torch==2.7.1 torchvision==0.22.1 --index-url https://download.pytorch.org/whl/cu118
+python -m pip install -e .
+python -m pip install diffusers==0.33.1 transformers==4.49.0 accelerate==1.5.2 peft==0.14.0 huggingface-hub==0.29.3 tokenizers==0.21.1 safetensors==0.8.0 Pillow scipy
+huggingface-cli download Manojb/stable-diffusion-2-1-base --revision 0094d483a120f3f33dafbd187ea4aa60d10de75c --local-dir runs/rosette-sr/weights/sd --include "scheduler/scheduler_config.json" "tokenizer/*.json" "tokenizer/merges.txt" "text_encoder/config.json" "text_encoder/model.fp16.safetensors" "unet/config.json" "unet/diffusion_pytorch_model.fp16.safetensors" "vae/config.json" "vae/diffusion_pytorch_model.fp16.safetensors"
+```
+
+**Supply or train V7.1**. Skip this if `best.pt` is already in place. Replace the example paths with aligned RGB pair directories containing `light.png` and `truth.png`. Validation fields must be separate from both training sets, including the backbone's. This creates a compatible checkpoint, not a reproduction of the experiment.
+
+```powershell
+astrophotonet train-v7 --task v7.1 --checkpoint models/v6-nebula-55-epoch8.pt --train pairs/field-a pairs/field-b --val pairs/field-c --run runs/v71-55x30
+```
+
+**Render** with your input path and target description. The 2× 16-bit RGB output is `runs/v8/<input parent directory name>/<input stem>/merged.png`, alongside the intermediate layers. Reusing the same output path overwrites earlier results.
+
+```powershell
+python runs/rosette-sr/render.py sd --v8 "res/M42 猎户座大星云/light.png" "Orion Nebula"
+```
+
+<details>
+<summary>Optional SDXL + Canny comparison (not required by V8)</summary>
+
+The separate `xl` mode uses [SDXL Base 1.0](https://huggingface.co/stabilityai/stable-diffusion-xl-base-1.0) and [Canny ControlNet Small](https://huggingface.co/diffusers/controlnet-canny-sdxl-1.0-small), about 6.8 GiB combined. It reads the fixed input `runs/rosette-model-comparison/V7.2.png`; it is not the V8 nebula branch.
+
+```powershell
+huggingface-cli download stabilityai/stable-diffusion-xl-base-1.0 --revision 462165984030d82259a11f4367a4eed129e94a7b --local-dir runs/rosette-sr/weights/xl --include "scheduler/scheduler_config.json" "tokenizer*/*.json" "tokenizer*/merges.txt" "text_encoder*/config.json" "text_encoder*/model.fp16.safetensors" "unet/config.json" "unet/diffusion_pytorch_model.fp16.safetensors" "vae/config.json" "vae/diffusion_pytorch_model.fp16.safetensors"
+huggingface-cli download diffusers/controlnet-canny-sdxl-1.0-small --revision edd85f64c5f87dfb6d73762949d9daca16389518 --local-dir runs/rosette-sr/weights/control --include "config.json" "diffusion_pytorch_model.fp16.safetensors"
+```
+
+</details>
+
+**Attribution and license:** `preset/models/osediff.pkl` from [OSEDiff by Rongyuan Wu et al.](https://github.com/cswry/OSEDiff/tree/cdd3b7b04850fa9bb7faf8f2187edd279cc96507) is redistributed unchanged under the upstream [Apache 2.0 license](runs/rosette-sr/weights/LICENSE-2.0.txt), not this project's MIT license. SHA-256: `94821389ce33e2bd314e6e782547b26fcff248715993ad9c754c06f7e6c27804`. The base models and ControlNet are subject to the separate OpenRAIL++ terms on their model cards.
+
 ### V7.2 · Bundled ISP
 
 Select V7.2 in Studio with V6.5 or V7.1 weights. No Siril installation or C compiler is required. The commands `--siril-profile` and `siril-pairs` now use the bundled processor. Filters were ported from Siril 0.99.11 with a separate Gaussian RL implementation; expect differences from Siril 1.4.

@@ -108,6 +108,54 @@ V6.5 可以直接加载 V4 权重，新增分支以零修正启动。**加载成
 astrophotonet denoise --task v6 --checkpoint models/v6-nebula-55-epoch8.pt --source light.png --output output/v6.png
 ```
 
+### V8 · 分层神经超分（实验脚本）
+
+只运行 V4～V7.2 或 AstroSR **不需要下载扩散模型**。V8 从仓库根目录运行 [render.py](runs/rosette-sr/render.py)，不在 Studio 或安装包内。需要 NVIDIA CUDA，以下配置在 Windows、Python 3.10、RTX 4070 上实测。
+
+| V8 必需组件 | 本地位置 | 获取方式 |
+|---|---|---|
+| V7.1 检查点（含 V6.5 主干和场景参数） | `runs/v71-55x30/best.pt` | 未随仓库提供，约 3.5 MiB。放入已有的 V7.1 检查点或按下方命令训练。不要直接改名使用 V6.5 权重。 |
+| OSEDiff 通用超分适配器（非人脸版） | [osediff.pkl](runs/rosette-sr/weights/osediff.pkl) | **已随 Git 提供**，20,072,053 字节。不能单独推理。 |
+| [Stable Diffusion 2.1 Base](https://huggingface.co/Manojb/stable-diffusion-2-1-base) | `runs/rosette-sr/weights/sd/` | 单独下载约 2.4 GiB 的 FP16 权重及配置，保留原目录结构。 |
+| V7.2 ISP | [astrophoto_isp/](astrophoto_isp/) | 随源码提供，无额外权重，无需安装 Siril。 |
+
+V8 先恢复并分层。星点只做双三次插值；星云先经 V7.1、V7.2，再由 OSEDiff 生成一次；背景独立生成一次，按 15% 生成结果与 85% 插值结果混合。两路共用同一份模型。脚本使用手写提示词，不需要 RAM、DAPE、Real-ESRGAN、SDXL 或 ControlNet。生成的纹理不代表真实观测。
+
+**安装并下载底模**：在已激活的项目虚拟环境中执行。若已有匹配的 CUDA 版 PyTorch 和 torchvision，可跳过第一行。下载命令需要联网；推理脚本只读取本地文件。
+
+```powershell
+python -m pip install torch==2.7.1 torchvision==0.22.1 --index-url https://download.pytorch.org/whl/cu118
+python -m pip install -e .
+python -m pip install diffusers==0.33.1 transformers==4.49.0 accelerate==1.5.2 peft==0.14.0 huggingface-hub==0.29.3 tokenizers==0.21.1 safetensors==0.8.0 Pillow scipy
+huggingface-cli download Manojb/stable-diffusion-2-1-base --revision 0094d483a120f3f33dafbd187ea4aa60d10de75c --local-dir runs/rosette-sr/weights/sd --include "scheduler/scheduler_config.json" "tokenizer/*.json" "tokenizer/merges.txt" "text_encoder/config.json" "text_encoder/model.fp16.safetensors" "unet/config.json" "unet/diffusion_pytorch_model.fp16.safetensors" "vae/config.json" "vae/diffusion_pytorch_model.fp16.safetensors"
+```
+
+**训练或放入 V7.1 权重**：已有 `best.pt` 则跳过。示例路径换成自己的 RGB 配对目录，每组含对齐的 `light.png` 和 `truth.png`。验证天区不得出现在本轮或主干训练集中。示例用于生成兼容检查点，不复现实验权重。
+
+```powershell
+astrophotonet train-v7 --task v7.1 --checkpoint models/v6-nebula-55-epoch8.pt --train pairs/field-a pairs/field-b --val pairs/field-c --run runs/v71-55x30
+```
+
+**推理**：替换输入路径和末尾的天体描述。输出为 `runs/v8/<输入父目录名>/<输入文件名不含扩展名>/merged.png`（2×、16 位 RGB），同目录保存各层。相同输出路径会覆盖已有结果。
+
+```powershell
+python runs/rosette-sr/render.py sd --v8 "res/M42 猎户座大星云/light.png" "Orion Nebula"
+```
+
+<details>
+<summary>可选：SDXL + Canny 对照实验（不是 V8 依赖）</summary>
+
+单独的 `xl` 模式使用 [SDXL Base 1.0](https://huggingface.co/stabilityai/stable-diffusion-xl-base-1.0) 和 [Canny ControlNet Small](https://huggingface.co/diffusers/controlnet-canny-sdxl-1.0-small)，合计约 6.8 GiB。它读取固定的 `runs/rosette-model-comparison/V7.2.png`，不是 V8 的星云分支。
+
+```powershell
+huggingface-cli download stabilityai/stable-diffusion-xl-base-1.0 --revision 462165984030d82259a11f4367a4eed129e94a7b --local-dir runs/rosette-sr/weights/xl --include "scheduler/scheduler_config.json" "tokenizer*/*.json" "tokenizer*/merges.txt" "text_encoder*/config.json" "text_encoder*/model.fp16.safetensors" "unet/config.json" "unet/diffusion_pytorch_model.fp16.safetensors" "vae/config.json" "vae/diffusion_pytorch_model.fp16.safetensors"
+huggingface-cli download diffusers/controlnet-canny-sdxl-1.0-small --revision edd85f64c5f87dfb6d73762949d9daca16389518 --local-dir runs/rosette-sr/weights/control --include "config.json" "diffusion_pytorch_model.fp16.safetensors"
+```
+
+</details>
+
+**来源与许可**：[OSEDiff，Rongyuan Wu 等](https://github.com/cswry/OSEDiff/tree/cdd3b7b04850fa9bb7faf8f2187edd279cc96507) 的 `preset/models/osediff.pkl` 未修改，按上游 [Apache 2.0](runs/rosette-sr/weights/LICENSE-2.0.txt) 提供，不适用本项目 MIT 许可。SHA-256：`94821389ce33e2bd314e6e782547b26fcff248715993ad9c754c06f7e6c27804`。各底模和 ControlNet 的使用与分发另须遵守对应模型卡中的 OpenRAIL++ 条款。
+
 ### V7.2 · 内置 ISP
 
 在 Studio 的「推理与超分」选择 **V7.2 内置 ISP**。不需要安装 Siril、配置 PATH 或编译 C 代码。`--siril-profile` 和 `siril-pairs` 是处理方案与候选图命令，不再调用 Siril。

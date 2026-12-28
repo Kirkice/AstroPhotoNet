@@ -12,6 +12,10 @@ runs/
 /runs/rosette-sr/*
 !/runs/rosette-sr/render.py
 !/runs/rosette-sr/strong_nebula.py
+!/runs/rosette-sr/weights/
+/runs/rosette-sr/weights/*
+!/runs/rosette-sr/weights/osediff.pkl
+!/runs/rosette-sr/weights/LICENSE-2.0.txt
 /output/
 *.pt
 !/models/m15-soft-tone-v2.pt
