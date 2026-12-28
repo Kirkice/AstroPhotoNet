@@ -80,15 +80,18 @@ def _quarter(image):
     return cv2.resize(image, (max(1, w // 4), max(1, h // 4)), interpolation=cv2.INTER_AREA)
 
 
-def prepare(rgb, *, adaptive=False):
+def prepare(rgb, *, adaptive=False, starless=False):
     """Compute fixed source-only maps once, before sampling pixels or rendering stripes.
 
     The recipe uses display units (0..255), without quantizing the V6.5 output.
     """
     h, w = rgb.shape[:2]
-    stars = decompose(rgb)['stars']
-    diffuse = (rgb - stars) * 255
-    stars *= 255
+    if starless:
+        diffuse = rgb * 255
+    else:
+        stars = decompose(rgb)['stars']
+        diffuse = (rgb - stars) * 255
+        stars *= 255
     y = cv2.cvtColor(diffuse, cv2.COLOR_RGB2GRAY)
     r, g, b = cv2.split(cv2.medianBlur(_quarter(diffuse), 3))
     del diffuse
@@ -114,10 +117,13 @@ def prepare(rgb, *, adaptive=False):
     # Keep training and inference on the same channels; allocate the frame only once.
     maps = np.empty((h, w, 20 if adaptive else 16), np.float32)
     maps[..., :3] = rgb
-    maps[..., 3:6] = stars
-    peak = stars.max(2)
-    top = cv2.dilate(peak, np.ones((11, 11), np.uint8))
-    maps[..., 6] = (.31 + .66*(peak/np.maximum(top, .1))**.8) * (.66 + .34*np.minimum(top/130, 1))
+    if starless:
+        maps[..., 3:7] = 0
+    else:
+        maps[..., 3:6] = stars
+        peak = stars.max(2)
+        top = cv2.dilate(peak, np.ones((11, 11), np.uint8))
+        maps[..., 6] = (.31 + .66*(peak/np.maximum(top, .1))**.8) * (.66 + .34*np.minimum(top/130, 1))
     if adaptive:
         v71.route(maps, r, g, b, light, up)
     else:

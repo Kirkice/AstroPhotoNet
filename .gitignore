@@ -6,6 +6,12 @@ dist/
 datasets/
 masks/
 runs/
+!/runs/
+/runs/*
+!/runs/rosette-sr/
+/runs/rosette-sr/*
+!/runs/rosette-sr/render.py
+!/runs/rosette-sr/strong_nebula.py
 /output/
 *.pt
 !/models/m15-soft-tone-v2.pt
