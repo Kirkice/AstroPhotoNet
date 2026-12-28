@@ -141,7 +141,13 @@ python runs/rosette-sr/render.py sd --v8 "res/M42 猎户座大星云/light.png" 
 ```
 
 <details>
-<summary>Optional SDXL + Canny comparison (not required by V8)</summary>
+<summary>V8.1 · Layered SDXL + Canny ControlNet super-resolution (experimental)</summary>
+
+V8.1 keeps the V7.1 checkpoint, built-in ISP and star protection from V8, but uses the two models below instead of SD 2.1 and OSEDiff for nebula and sky. Output: `runs/v8.1/<input parent directory name>/<input stem>/merged.png`. Generated textures are not observations.
+
+```powershell
+python runs/rosette-sr/render.py xl --v8.1 "res/M45 昴星团 IMG_8555/light.png" "Pleiades, faint blue reflection nebula and fine wisps of interstellar dust"
+```
 
 The separate `xl` mode uses [SDXL Base 1.0](https://huggingface.co/stabilityai/stable-diffusion-xl-base-1.0) and [Canny ControlNet Small](https://huggingface.co/diffusers/controlnet-canny-sdxl-1.0-small), about 6.8 GiB combined. It reads the fixed input `runs/rosette-model-comparison/V7.2.png`; it is not the V8 nebula branch.
 

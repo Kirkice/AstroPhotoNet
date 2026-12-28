@@ -29,7 +29,7 @@ def _enhance_cloud(cloud, isp, save, folder):
     return enhanced
 
 
-def generate(folder,torch,cv2,F,write_finished,compact,tok,enc,vae,unet,scheduler,ts,mask,grid,target,*,layers=None,isp=None):
+def generate(folder,torch,F,write_finished,compact,layer_renderer,mask,grid,target,*,layers=None,isp=None):
     from astrophotonet.images import read_finished
     def upload(a):
         return torch.from_numpy(a).to('cuda').permute(2,0,1)[None]
@@ -37,16 +37,13 @@ def generate(folder,torch,cv2,F,write_finished,compact,tok,enc,vae,unet,schedule
     def layer(name):return upload(layers[name] if layers is not None else read_finished(folder/(name+'.png')))
     def up(x):return F.interpolate(x,scale_factor=2,mode='bicubic',align_corners=False).clamp_(0,1)
     def diffuse(x,prompt):
-        cond=enc(tok(prompt,max_length=77,padding='max_length',truncation=True,return_tensors='pt').input_ids.cuda())[0]
+        tile=layer_renderer(prompt)
         h,w=x.shape[-2:];window=upload(mask);size=window.shape[-1]
         out=torch.zeros_like(x);counts=torch.zeros_like(x[:,:1])
         for y in grid(h):
             for left in grid(w):
                 sl=(...,slice(y,y+size),slice(left,left+size))
-                z=vae.encode((x[sl]*2-1).half()).latent_dist.sample()*vae.config.scaling_factor
-                pred=unet(z,ts,encoder_hidden_states=cond).sample
-                clean=scheduler.step(pred,ts,z).prev_sample
-                image=vae.decode(clean/vae.config.scaling_factor).sample.float().clamp_(-1,1).add_(1).mul_(.5)
+                image=tile(x[sl])
                 out[sl].addcmul_(window,image);counts[sl]+=window
         out/=counts
         assert torch.isfinite(out).all()

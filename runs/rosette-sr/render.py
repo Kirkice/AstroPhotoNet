@@ -2,7 +2,10 @@ import sys,os
 from pathlib import Path
 root=Path(__file__).resolve().parent
 strong=sys.argv[2:3]==['--strong']
-v8=sys.argv[2:3]==['--v8']
+v81=sys.argv[2:3]==['--v8.1']
+v8=v81 or sys.argv[2:3]==['--v8']
+if v8 and (len(sys.argv)!=5 or sys.argv[1]!=('xl' if v81 else 'sd')):
+    sys.exit('Usage: render.py (sd --v8 | xl --v8.1) INPUT TARGET')
 three_layer=strong or v8 or sys.argv[2:3]==['--three-layer']
 if three_layer:
     import psutil,time
@@ -51,14 +54,52 @@ if mode=='sd':
         clean=scheduler.step(pred,ts,z).prev_sample
         return (vae.decode(clean/vae.config.scaling_factor).sample[0].float().clamp(-1,1).permute(1,2,0).cpu().numpy()+1)*127.5
     size=768;name='OSEDiff'
+    def layer_renderer(description):
+        tokens=tok(description,max_length=77,padding='max_length',truncation=True,return_tensors='pt')
+        conditioning=enc(tokens.input_ids.cuda())[0]
+        def tile(x):
+            z=vae.encode((x*2-1).half()).latent_dist.sample()*vae.config.scaling_factor
+            pred=unet(z,ts,encoder_hidden_states=conditioning).sample
+            clean=scheduler.step(pred,ts,z).prev_sample
+            return vae.decode(clean/vae.config.scaling_factor).sample.float().clamp_(-1,1).add_(1).mul_(.5)
+        return tile
 else:
-    cn=model(ControlNetModel,'../control');enc2=model(CLIPTextModelWithProjection,'text_encoder_2');tok2=CLIPTokenizer.from_pretrained(base/'tokenizer_2');pipe=StableDiffusionXLControlNetImg2ImgPipeline(vae=vae.float(),text_encoder=enc,text_encoder_2=enc2,tokenizer=tok,tokenizer_2=tok2,unet=unet,controlnet=cn,scheduler=EulerDiscreteScheduler.from_pretrained(base/'scheduler'),add_watermarker=False).to('cuda');pipe.set_progress_bar_config(disable=True)
-    embeds=pipe.encode_prompt(prompt=prompt,negative_prompt='painting, landscape, planet, flowers, text, watermark, galaxy spiral, lens flare, cartoon, large stars, faces');enc.cpu();enc2.cpu();torch.cuda.empty_cache()
-    def render(a):
-        edge=cv2.Canny(cv2.GaussianBlur(cv2.cvtColor(a,cv2.COLOR_RGB2GRAY),(5,5),1),12,32)
-        img=pipe(prompt_embeds=embeds[0],negative_prompt_embeds=embeds[1],pooled_prompt_embeds=embeds[2],negative_pooled_prompt_embeds=embeds[3],image=Image.fromarray(a),control_image=Image.fromarray(edge).convert('RGB'),height=size,width=size,strength=.32,num_inference_steps=25,guidance_scale=4.5,controlnet_conditioning_scale=.8,generator=torch.Generator('cuda').manual_seed(2237),output_type='np').images[0]
-        return img*255
-    size=1024;name='SDXL'
+    cn=model(ControlNetModel,'../control')
+    enc2=model(CLIPTextModelWithProjection,'text_encoder_2')
+    tok2=CLIPTokenizer.from_pretrained(base/'tokenizer_2')
+    pipe=StableDiffusionXLControlNetImg2ImgPipeline(
+        vae=vae.float(),text_encoder=enc,text_encoder_2=enc2,tokenizer=tok,tokenizer_2=tok2,
+        unet=unet,controlnet=cn,scheduler=EulerDiscreteScheduler.from_pretrained(base/'scheduler'),
+        add_watermarker=False)
+    pipe.set_progress_bar_config(disable=True)
+    size=768 if v81 else 1024
+    name='SDXL'
+    def layer_renderer(description):
+        negative='painting, landscape, planet, flowers, text, watermark, galaxy spiral, lens flare, cartoon, large stars, faces'
+        if v81:
+            negative+=', stars, star clusters, point sources, grain, halos'
+        # Keep both text encoders off the GPU while denoising the tiles.
+        embeds=pipe.encode_prompt(prompt=description,negative_prompt=negative,device=torch.device('cpu'))
+        pos,neg,pooled,neg_pooled=(e.cuda() for e in embeds)
+        unet.cuda();cn.cuda();vae.cuda()
+        def tile(x):
+            a=x[0].permute(1,2,0).mul(255).round().byte().cpu().numpy()
+            gray=cv2.cvtColor(a,cv2.COLOR_RGB2GRAY)
+            if v81:
+                # Lift faint gradients for edge detection only, not the image itself.
+                gray=cv2.convertScaleAbs(gray,alpha=4)
+            edge=cv2.Canny(cv2.GaussianBlur(gray,(5,5),1),12,32)
+            return pipe(prompt_embeds=pos,negative_prompt_embeds=neg,pooled_prompt_embeds=pooled,
+                        negative_pooled_prompt_embeds=neg_pooled,image=x,control_image=Image.fromarray(edge).convert('RGB'),
+                        height=size,width=size,strength=.32,num_inference_steps=25,guidance_scale=4.5,
+                        controlnet_conditioning_scale=.8,generator=torch.Generator('cuda').manual_seed(2237),
+                        output_type='pt').images.float()
+        return tile
+    if not v81:
+        xl_tile=layer_renderer(prompt)
+        def render(a):
+            x=torch.from_numpy(a.copy()).cuda().permute(2,0,1)[None].float()/255
+            return xl_tile(x)[0].permute(1,2,0).cpu().numpy()*255
 window=np.hanning(size).astype('float32').clip(.001);mask=np.outer(window,window)[:,:,None]
 def grid(n):return np.linspace(0,n-size,int(np.ceil((n-size)/(size-192)))+1,dtype=int)
 def process(src,dst,layered=False):
@@ -112,13 +153,13 @@ if three_layer:
     src=Path(sys.argv[3])
     folder=root.parent/'three-layer'/src.parent.name.split()[0]
     if v8:
-        folder=root.parent/'v8'/src.parent.name/src.stem
+        folder=root.parent/('v8.1' if v81 else 'v8')/src.parent.name/src.stem
     folder.mkdir(parents=True,exist_ok=True)
     report('load',started)
     started=stamp()
     if strong:
         from strong_nebula import generate
-        generate(folder,torch,cv2,F,write_finished,compact,tok,enc,vae,unet,scheduler,ts,mask,grid,sys.argv[4])
+        generate(folder,torch,F,write_finished,compact,layer_renderer,mask,grid,sys.argv[4])
         report('strong nebula and composite',started)
         sys.exit()
     device=torch.device('cuda')
@@ -150,8 +191,8 @@ if three_layer:
     if v8:
         from strong_nebula import generate
         started=stamp()
-        generate(folder,torch,cv2,F,write_finished,compact,tok,enc,vae,unet,scheduler,ts,mask,grid,sys.argv[4],layers=layers,isp=isp)
-        report('V8 dual generation and merge',started)
+        generate(folder,torch,F,write_finished,compact,layer_renderer,mask,grid,sys.argv[4],layers=layers,isp=isp)
+        report(name+' dual generation and merge',started)
         sys.exit()
     started=stamp()
     def upload(a):

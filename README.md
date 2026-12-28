@@ -143,7 +143,13 @@ python runs/rosette-sr/render.py sd --v8 "res/M42 猎户座大星云/light.png" 
 ```
 
 <details>
-<summary>可选：SDXL + Canny 对照实验（不是 V8 依赖）</summary>
+<summary>V8.1 · SDXL + Canny ControlNet 分层超分（实验）</summary>
+
+V8.1 沿用 V8 的 V7.1 权重、内置 ISP 和星点保护，星云和背景改用下方两份模型，不需要 SD 2.1 或 OSEDiff。输出到 `runs/v8.1/<输入父目录名>/<输入文件名不含扩展名>/merged.png`。生成的纹理不代表真实观测。
+
+```powershell
+python runs/rosette-sr/render.py xl --v8.1 "res/M45 昴星团 IMG_8555/light.png" "Pleiades, faint blue reflection nebula and fine wisps of interstellar dust"
+```
 
 单独的 `xl` 模式使用 [SDXL Base 1.0](https://huggingface.co/stabilityai/stable-diffusion-xl-base-1.0) 和 [Canny ControlNet Small](https://huggingface.co/diffusers/controlnet-canny-sdxl-1.0-small)，合计约 6.8 GiB。它读取固定的 `runs/rosette-model-comparison/V7.2.png`，不是 V8 的星云分支。
 

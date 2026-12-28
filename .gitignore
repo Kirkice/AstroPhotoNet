@@ -17,6 +17,11 @@ runs/
 !/runs/rosette-sr/weights/osediff.pkl
 !/runs/rosette-sr/weights/LICENSE-2.0.txt
 /output/
+/models/*
+*.safetensors
+*.safetensors.part
+*.ckpt
+*.pth
 *.pt
 !/models/m15-soft-tone-v2.pt
 !/models/joint-asinh-v4-191.pt
